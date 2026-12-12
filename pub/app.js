@@ -267,13 +267,13 @@ function viewGroup(region, gid) {
   const ix = S.ix[region];
   if (!ix) return S.loading.has(region) ? h('p', { class: 'muted pad' }, 'Loading…') : [regionErrors(), h('p', { class: 'pad' }, 'Region not loaded.')];
   const g = ix.groups.get(gid);
-  if (!g) return h('p', { class: 'pad' }, `Group ${gid} not found in ${regionName(region)}. `, h('a', { href: '#/' }, 'Back to groups'));
+  if (!g) return h('p', { class: 'pad' }, `Group ${gid} not found in ${regionName(region)}. `, h('a', { href: '#/groups' }, 'Back to groups'));
   const editing = S.edit && S.edit.groupId === gid && S.edit.region === region;
   const refBy = [...(ix.refBy.get(gid) || [])].map((id) => ix.groups.get(id)).filter(Boolean);
   const ws = ix.warnings.filter((w) => w.groupId === gid && !w.ruleId);
 
   return [
-    h('div', { class: 'crumbs' }, h('a', { href: '#/' }, 'Security groups'), ' / ', regionName(region)),
+    h('div', { class: 'crumbs' }, h('a', { href: '#/groups' }, 'Security groups'), ' / ', regionName(region)),
     h('div', { class: 'head' },
       h('div', null,
         h('h1', null, groupName(g)),
@@ -722,17 +722,18 @@ function render() {
   const [view, a, b, c] = route();
   const main = $('#main');
   const scroll = window.scrollY;
-  let tab = 'groups';
+  let tab = 'instances'; // also the landing page (#/)
   let content;
   const routeOf = Object.fromEntries(Object.entries(LIST_ROUTES).map(([r, k]) => [k, r]));
-  if (view === 'g') content = viewGroup(a, b);
+  if (view === 'g') { tab = 'groups'; content = viewGroup(a, b); }
+  else if (view === 'groups') { tab = 'groups'; content = viewGroups(); }
   else if (view === 'x') { tab = routeOf[a]; content = viewItem(a, b, c); }
   else if (view === 'r') { tab = routeOf[b] || 'instances'; content = viewResource(a, b, c); }
   else if (view === 'servers') { tab = 'instances'; content = viewServers(); }
   else if (LIST_ROUTES[view]) { tab = view; content = viewList(LIST_ROUTES[view]); }
   else if (view === 'warnings') { tab = 'warnings'; content = viewWarnings(); }
   else if (view === 'log') { tab = 'log'; content = viewLog(); }
-  else content = viewGroups();
+  else content = viewList(LIST_ROUTES.instances);
   renderChrome(tab);
   main.replaceChildren(...[content].flat(Infinity).filter(Boolean));
   window.scrollTo(0, scroll);
