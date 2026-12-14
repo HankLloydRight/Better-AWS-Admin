@@ -886,17 +886,30 @@ function demoBanner() {
     h('a', { href: 'https://github.com/HankLloydRight/Better-AWS-Admin' }, 'Source on GitHub')));
 }
 
-// Demo only: links to the AWS console look disabled and, on hover, focus or
-// click, show a small "Currently in Demo Mode" note instead of opening AWS.
+// Demo only: links to the AWS console are switched off. Their address is
+// removed (so no click, middle-click or "open in new tab" can reach AWS) and
+// hover, focus or click shows a small "Currently in Demo Mode" note instead.
 function demoConsoleLinks() {
-  const SEL = 'a[href*=".console.aws.amazon.com"]';
+  const AWS = 'a[href*=".console.aws.amazon.com"]', SEL = 'a.demo-off';
+  const disable = (root) => {
+    const found = root.matches?.(AWS) ? [root] : [...(root.querySelectorAll?.(AWS) || [])];
+    for (const a of found) {
+      a.removeAttribute('href'); a.removeAttribute('target');
+      a.classList.add('demo-off');
+      a.setAttribute('aria-disabled', 'true'); a.setAttribute('tabindex', '0'); a.setAttribute('role', 'link');
+      a.removeAttribute('title');
+    }
+  };
+  disable(document.body);
+  new MutationObserver((list) => { for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) disable(n); })
+    .observe(document.body, { childList: true, subtree: true });
+
   const pop = h('div', { class: 'demo-pop', role: 'tooltip' }, 'Currently in Demo Mode');
   pop.hidden = true;
   document.body.append(pop);
   let timer = 0;
   const show = (a) => {
     clearTimeout(timer);
-    a.setAttribute('aria-disabled', 'true');
     pop.hidden = false;
     const r = a.getBoundingClientRect(), w = pop.offsetWidth, ht = pop.offsetHeight;
     const above = r.top - ht - 8 >= 0;
@@ -905,12 +918,15 @@ function demoConsoleLinks() {
     pop.style.left = `${Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8))}px`;
   };
   const hide = () => { pop.hidden = true; };
+  const flash = (a) => { show(a); timer = setTimeout(hide, 1800); };
   document.addEventListener('click', (e) => {
     const a = e.target.closest?.(SEL);
-    if (!a) return;
-    e.preventDefault(); e.stopPropagation();
-    show(a); timer = setTimeout(hide, 1800);
+    if (a) { e.preventDefault(); e.stopPropagation(); flash(a); }
   }, true);
+  document.addEventListener('keydown', (e) => {
+    const a = e.target.closest?.(SEL);
+    if (a && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flash(a); }
+  });
   for (const [on, off] of [['mouseover', 'mouseout'], ['focusin', 'focusout']]) {
     document.addEventListener(on, (e) => { const a = e.target.closest?.(SEL); if (a) show(a); });
     document.addEventListener(off, (e) => { if (e.target.closest?.(SEL)) { clearTimeout(timer); hide(); } });
