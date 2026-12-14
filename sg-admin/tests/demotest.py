@@ -16,7 +16,7 @@ def module(path, name):
     return 'const M_%s = (function () {\n%s\n%s\nreturn {%s};\n})();\n' % (name, '\n'.join(out), src, ', '.join(names))
 
 js = 'const store = {}; const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };\n'
-js += module('pub/cidr.js', 'cidr') + module('pub/model.js', 'model') + module('pub/ec2model.js', 'ec2model') + module('demo/data.js', 'data') + module('demo/mock-api.js', 'mock_api')
+js += module('pub/cidr.js', 'cidr') + module('pub/model.js', 'model') + module('pub/ec2model.js', 'ec2model') + module('pub/rdsmodel.js', 'rdsmodel') + module('demo/data.js', 'data') + module('demo/mock-api.js', 'mock_api')
 js += r'''
 const { handle, parseRule, cidrText, describe, reset } = M_mock_api;
 const { indexRegion } = M_model;
@@ -31,7 +31,8 @@ const ctx = { myIp: me.who.ip, serverIp: me.serverIp, labels: me.labels, cloudfl
 ok('signed in', handle('GET auth-status', {}).signedIn === true);
 
 const ix = {};
-for (const r of Object.keys(me.regions)) ix[r] = indexEc2(indexRegion(handle('GET inventory', { region: r }), ctx), ctx);
+const { indexRds, coveredShare, reservationUse, riCost, sizeUnits, autoPeriod, minPeriod, niceTicks, fmtValue, CHARTS } = M_rdsmodel;
+for (const r of Object.keys(me.regions)) ix[r] = indexRds(indexEc2(indexRegion(handle('GET inventory', { region: r }), ctx), ctx), ctx);
 const allWarn = Object.values(ix).flatMap((x) => x.warnings);
 const has = (re) => allWarn.some((w) => re.test(w.text));
 ok('groups in every region', Object.values(ix).every((x) => x.raw.groups.length >= 3));
@@ -77,6 +78,49 @@ const log = handle('GET log', {}).entries;
 ok('log newest first, includes failures', log[0].ok === false && log.some((e) => e.steps[0]?.op === 'add' && e.who.passkey === 'Demo user'));
 ok('direction switch refused', /cannot switch/.test(err(() => handle('POST apply', {}, { region: 'us-east-1', groupId: bastion.id, base: base2, modify: [{ id: after[0].id, egress: true, proto: 'tcp', from: 1, to: 1, target: '1.2.3.4' }] }))?.message));
 ok('bad region', err(() => handle('GET inventory', { region: 'eu-west-1' }))?.message === 'Unknown region: eu-west-1');
+
+// RDS: links, reservations, warnings, graphs (before any edits below).
+{
+  const r1 = ix['us-east-1'];
+  const rw = (kind, re) => Object.values(ix).some((x) => x.rdsWarnings.some((w) => w.kind === kind && re.test(w.text)));
+  ok('rds dbs indexed', r1.rds.dbs.size === 3 && r1.rds.dbsByParam.get('prod-postgres16').length === 2);
+  ok('rds every param/option group known', Object.values(ix).every((x) => x.raw.dbs.every((d) => d.paramGroups.every((p) => x.rds.paramGroups.has(p.name)) && d.optionGroups.every((o) => x.rds.optionGroups.has(o.name)))));
+  ok('multi-AZ db covered by multi-AZ reservation', coveredShare(r1, 'db', 'prod-postgres') === 1);
+  ok('replica on demand', coveredShare(r1, 'db', 'prod-postgres-replica') === 0);
+  ok('size-flexible EC2 reservation covers both web servers', ['web-1', 'web-2'].every((n) => coveredShare(r1, 'instance', r1.raw.instances.find((i) => i.name === n).id) === 1));
+  const c6 = r1.raw.reservedInstances.find((r) => r.type === 'c6i.xlarge');
+  ok('half-idle reservation', reservationUse(r1, 'instance', c6.id).used === 4 && reservationUse(r1, 'instance', c6.id).units === 8);
+  ok('idle reservation warned', rw('ri', /50% of it is not used/));
+  ok('ending reservation warned', rw('dbri', /^Ends in 20 days/));
+  ok('zonal reservation covers this server', coveredShare(ix['us-west-2'], 'instance', ix['us-west-2'].raw.instances.find((i) => i.name === 'sg-admin').id) === 1);
+  ok('retired reservation ignored', reservationUse(r1, 'instance', r1.raw.reservedInstances.find((r) => r.type === 't3.micro').id) === null);
+  ok('no backups warned', rw('db', /No automatic backups/) && !ix['us-east-1'].rdsWarnings.some((w) => w.id === 'prod-postgres-replica' && /backups/.test(w.text)));
+  ok('public db warned, not as world-open', rw('db', /^Publicly accessible \(/) && !rw('db', /whole internet reach/));
+  ok('cert expiry warned', rw('db', /certificate .* runs out in/));
+  ok('pending reboot warned', rw('db', /waiting for a reboot/));
+  ok('unused param group', rw('dbpg', /No database/) && !Object.values(ix).some((x) => x.rdsWarnings.some((w) => w.id.startsWith('default.'))));
+  const cost = riCost({ count: 2, fixedPrice: 840, usagePrice: 0, recurring: 0.048, duration: 365 * 86400 });
+  ok('reservation cost', Math.abs(cost.effectiveHourly - 2 * (840 / 8760 + 0.048)) < 1e-9 && cost.upfront === 1680);
+  ok('size units', sizeUnits('large') === 4 && sizeUnits('12xlarge') === 96 && sizeUnits('metal') === null);
+  const now = 1.8e9;
+  ok('auto period', autoPeriod(now - 3600, now, now) === 60 && autoPeriod(now - 7 * 86400, now, now) === 3600 && autoPeriod(now - 30 * 86400, now - 29 * 86400, now) >= 300);
+  ok('min period keeps under the point cap', (86400 * 30) / minPeriod(now - 30 * 86400, now, now) <= 1500);
+  ok('ticks ' + niceTicks(0, 87, 4).join(), niceTicks(0, 87, 4).join() === '0,25,50,75,100' && niceTicks(0, 3 * 2 ** 30, 4, 'bytes').every((t) => t % 2 ** 28 === 0));
+  ok('format', fmtValue('bytes', 1.5 * 2 ** 30) === '1.5 GiB' && fmtValue('seconds', 0.0025) === '2.5 ms' && fmtValue('percent', 42.123) === '42.1%');
+  const pg = handle('GET rds-params', { region: 'us-east-1', group: 'prod-postgres16', defaults: '1' });
+  ok('demo params', pg.params.filter((p) => p.source === 'user').length === 6 && pg.defaults.max_connections && pg.params.find((p) => p.name === 'max_connections').value === '800');
+  ok('demo params unknown', err(() => handle('GET rds-params', { region: 'us-east-1', group: 'nope' }))?.status === 404);
+  const t1 = Math.floor(Date.now() / 1000);
+  const allMetrics = [...new Set(CHARTS.flatMap((c) => c.metrics.map(([m]) => m)))];
+  const m = handle('GET rds-metrics', { region: 'us-east-1', id: 'prod-postgres-replica', metrics: allMetrics.join(','), start: t1 - 86400, end: t1, period: 300, stat: 'Average' });
+  ok('demo metrics', m.series.CPUUtilization.length > 250 && m.series.ReplicaLag.length > 250 && m.series.BurstBalance.length === 0 && m.series.CPUUtilization.every(([, v]) => v >= 0 && v <= 100));
+  ok('demo metrics ascending', m.series.ReadIOPS.every((p, i, a) => !i || a[i - 1][0] < p[0]));
+  const mx = handle('GET rds-metrics', { region: 'us-east-1', id: 'prod-postgres-replica', metrics: 'CPUUtilization', start: t1 - 86400, end: t1, period: 300, stat: 'Maximum' });
+  ok('maximum above average', mx.series.CPUUtilization.reduce((t, p) => t + p[1], 0) > m.series.CPUUtilization.reduce((t, p) => t + p[1], 0));
+  ok('metric names checked', /Unknown metric/.test(err(() => handle('GET rds-metrics', { region: 'us-east-1', id: 'x', metrics: 'Evil', start: t1 - 60, end: t1, period: 60 }))?.message));
+  ok('point cap checked', /Too many points/.test(err(() => handle('GET rds-metrics', { region: 'us-east-1', id: 'x', metrics: 'CPUUtilization', start: t1 - 30 * 86400, end: t1, period: 60 }))?.message));
+  ok('old 1-minute data gone', handle('GET rds-metrics', { region: 'us-east-1', id: 'prod-postgres', metrics: 'CPUUtilization', start: t1 - 20 * 86400, end: t1 - 19 * 86400, period: 60 }).series.CPUUtilization.length === 0);
+}
 
 // Validation matches the PHP backend.
 const msg = (r) => err(() => parseRule(r))?.message || '';
@@ -128,9 +172,9 @@ const selfInst = ix['us-west-2'].raw.instances.find((i) => i.name === 'sg-admin'
 ok('power stop own server refused', /runs this site/.test(err(() => pw(selfInst, 'stop', 'running', 'us-west-2'))?.message));
 
 // Expiry job and reset.
-const st = JSON.parse(localStorage.getItem('sg-demo-v2'));
+const st = JSON.parse(localStorage.getItem('sg-demo-v3'));
 st.regions['us-east-1'].rules.find((r) => r.expires).expires = '2000-01-01T00:00:00Z';
-localStorage.setItem('sg-demo-v2', JSON.stringify(st));
+localStorage.setItem('sg-demo-v3', JSON.stringify(st));
 reset();
 ok('reset forgets changes', !handle('GET inventory', { region: 'us-east-1' }).rules.some((r) => r.from === 2222));
 

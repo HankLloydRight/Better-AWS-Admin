@@ -111,6 +111,12 @@ try {
             $res = Ec2Changes::power($body, who($session), [$_SERVER['SERVER_ADDR'] ?? null, $cfg['server_public_ip'] ?? null]);
             reply($res, $res['ok'] ? 200 : 502);
 
+        case 'GET rds-params':
+            reply(Rds::params((string)($_GET['region'] ?? ''), (string)($_GET['group'] ?? ''), ($_GET['defaults'] ?? '') === '1'));
+
+        case 'GET rds-metrics':
+            reply(Rds::metrics((string)($_GET['region'] ?? ''), $_GET));
+
         case 'GET log':
             reply(['entries' => ChangeLog::recent()]);
 

@@ -20,7 +20,14 @@
         "ec2:DescribeSubnets",
         "ec2:DescribeTags",
         "ec2:DescribeImageAttribute",
-        "ec2:DescribeNetworkInterfaceAttribute"
+        "ec2:DescribeNetworkInterfaceAttribute",
+        "ec2:DescribeReservedInstances",
+        "rds:DescribeReservedDBInstances",
+        "rds:DescribeDBParameterGroups",
+        "rds:DescribeDBParameters",
+        "rds:DescribeEngineDefaultParameters",
+        "rds:DescribeOptionGroups",
+        "cloudwatch:GetMetricData"
       ],
       "Resource": "*",
       "Condition": {

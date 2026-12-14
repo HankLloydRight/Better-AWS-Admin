@@ -4,10 +4,10 @@
 // localStorage, so they survive a reload until "Reset demo".
 import { parseCidr } from '../cidr.js';
 import {
-  seed, hexId, REGIONS, LABELS, CLOUDFLARE, SENSITIVE_PORTS, YOU, SERVER_PRIVATE_IP, ACCOUNT,
+  seed, hexId, REGIONS, LABELS, CLOUDFLARE, SENSITIVE_PORTS, YOU, SERVER_PRIVATE_IP, ACCOUNT, demoParams, demoDefaults,
 } from './data.js';
 
-const KEY = 'sg-demo-v2';
+const KEY = 'sg-demo-v3';
 const EXPIRY_HOURS = [1, 2, 4, 8, 24, 72, 168];
 const DESC_RE = /^[a-zA-Z0-9. _\-:/()#,@[\]+=&;{}!$*]*$/;
 const WHO = { ip: YOU, email: null, passkey: 'Demo user' };
@@ -46,7 +46,7 @@ export function fingerprint(r) {
 
 /** Same contract as fetch + api.php: resolves to { status, data }. */
 export async function request(action, query = {}, body) {
-  await sleep(action === 'inventory' ? 250 + Math.random() * 400 : 80 + Math.random() * 150);
+  await sleep(action === 'inventory' || action === 'rds-metrics' ? 250 + Math.random() * 400 : 80 + Math.random() * 150);
   const route = `${body ? 'POST' : 'GET'} ${action}`;
   try {
     return { status: 200, data: structuredClone(handle(route, query, body)) };
@@ -76,6 +76,10 @@ export function handle(route, query, body) {
       expireRules(inv);
       return { ...inv, rules: inv.rules.map((r) => ({ ...r, fp: fingerprint(r) })) };
     }
+    case 'GET rds-params':
+      return rdsParams(query);
+    case 'GET rds-metrics':
+      return rdsMetrics(query);
     case 'GET log':
       return { entries: [...s.log].reverse().sort((a, b) => b.time.localeCompare(a.time)) }; // ties: newest first
     case 'POST apply': {
@@ -388,4 +392,131 @@ export function describe(r) {
   if (r.description) s += ` (${r.description})`;
   if (r.expiresHours) s += ` [expires in ${r.expiresHours}h]`;
   return s;
+}
+
+// ---------------------------------------------------------------- RDS (same checks as Rds.php)
+
+const METRICS = [
+  'CPUUtilization', 'DatabaseConnections', 'FreeableMemory', 'FreeStorageSpace', 'SwapUsage',
+  'ReadIOPS', 'WriteIOPS', 'ReadLatency', 'WriteLatency', 'ReadThroughput', 'WriteThroughput',
+  'NetworkReceiveThroughput', 'NetworkTransmitThroughput', 'DiskQueueDepth', 'BurstBalance',
+  'CPUCreditBalance', 'CPUCreditUsage', 'ReplicaLag', 'EBSIOBalance%', 'EBSByteBalance%',
+];
+const PERIODS = [60, 300, 900, 3600, 21600, 86400];
+const STATS = ['Average', 'Maximum', 'Minimum', 'Sum', 'SampleCount'];
+
+function rdsName(v, what) {
+  if (!/^[A-Za-z][A-Za-z0-9._-]{0,254}$/.test(v)) throw new UserError(`Bad ${what}: ${v}`);
+  return v;
+}
+
+function rdsParams(q) {
+  const inv = state.regions[checkRegion(String(q.region ?? ''))];
+  const group = rdsName(String(q.group ?? ''), 'parameter group');
+  const pg = inv.dbParamGroups.find((p) => p.id === group);
+  if (!pg) throw new UserError(`DBParameterGroupNotFound: DBParameterGroup not found: ${group}`, 404);
+  const out = { group, params: demoParams(group, pg.family), defaults: null };
+  if (q.defaults === '1') {
+    out.family = pg.family;
+    out.defaults = demoDefaults(pg.family);
+  }
+  return out;
+}
+
+/** Stable noise in [-1, 1] for a key. */
+function noise(key) {
+  return parseInt(hexId(key, 8), 16) / 0x7fffffff - 1;
+}
+
+/** Made-up but plausible CloudWatch numbers: a daily rhythm, a weekly dip, noise. */
+function synth(db, metric, t, period, stat) {
+  const hourLocal = ((t / 3600) % 24 + 24 - 5) % 24; // busiest mid-afternoon US Eastern
+  const daily = Math.max(0, Math.sin(((hourLocal - 8) / 24) * 2 * Math.PI)); // 0 at night, 1 mid-afternoon
+  const weekend = [0, 6].includes(new Date(t * 1000).getUTCDay()) ? 0.45 : 1;
+  const load = (0.15 + 0.85 * daily) * weekend;
+  // Noise that drifts smoothly (between hourly anchors) plus a little jitter.
+  const n = (k = '') => {
+    const hr = t / 3600;
+    const i = Math.floor(hr);
+    const f = hr - i;
+    const ease = f * f * (3 - 2 * f);
+    const slow = noise(`${db.id}:${metric}:${k}:h${i}`) * (1 - ease) + noise(`${db.id}:${metric}:${k}:h${i + 1}`) * ease;
+    return 0.75 * slow + 0.25 * noise(`${db.id}:${metric}:${k}:${Math.floor(t / Math.max(period, 60))}`);
+  };
+  const big = { 'db.t3.medium': 1, 'db.t4g.micro': 0.3, 'db.r6g.large': 2.5 }[db.class] || 1;
+  const replica = db.replicaOf ? 0.4 : 1;
+  const memTotal = { 'db.t3.medium': 4, 'db.t4g.micro': 1, 'db.r6g.large': 16 }[db.class] || 4;
+  let v;
+  switch (metric) {
+    case 'CPUUtilization': v = Math.min(99, 4 + 38 * load * replica / big * 2 + 3 * n()); break;
+    case 'DatabaseConnections': v = Math.round(Math.max(1, (db.replicaOf ? 6 : 40 * big) * load + 4 + 3 * n())); break;
+    case 'FreeableMemory': v = memTotal * 2 ** 30 * (0.32 - 0.06 * load + 0.015 * n()); break;
+    case 'FreeStorageSpace': {
+      const used = 0.42 + ((t - 1.7e9) / (400 * 86400)) * 0.08 + 0.002 * n();
+      v = db.storage * 2 ** 30 * Math.max(0.05, 1 - used);
+      break;
+    }
+    case 'SwapUsage': v = db.class === 'db.t4g.micro' ? 2 ** 20 * (60 + 25 * load + 5 * n()) : 2 ** 20 * (0.5 + 0.3 * Math.abs(n())); break;
+    case 'ReadIOPS': v = Math.max(0, 180 * big * load * (db.replicaOf ? 2.2 : 1) + 20 * n()); break;
+    case 'WriteIOPS': v = Math.max(0, db.replicaOf ? 40 * load + 5 * n() : 120 * big * load + 15 * n()); break;
+    case 'ReadLatency': v = 0.0009 + 0.0011 * load + 0.0002 * n(); break;
+    case 'WriteLatency': v = 0.0016 + 0.0018 * load + 0.0003 * n(); break;
+    case 'ReadThroughput': v = Math.max(0, 2 ** 20 * (6 * big * load + 0.8 * n())); break;
+    case 'WriteThroughput': v = Math.max(0, 2 ** 20 * (3 * big * load * replica + 0.5 * n())); break;
+    case 'NetworkReceiveThroughput': v = Math.max(0, 2 ** 10 * (420 * big * load + 40 * n())); break;
+    case 'NetworkTransmitThroughput': v = Math.max(0, 2 ** 10 * (1100 * big * load * replica + 90 * n())); break;
+    case 'DiskQueueDepth': v = Math.max(0, 0.4 + 1.6 * load + 0.3 * n()); break;
+    case 'BurstBalance': v = Math.max(0, Math.min(100, 92 - 35 * load + 4 * n())); break;
+    case 'CPUCreditBalance': v = Math.max(0, 140 - 70 * load + 6 * n()); break;
+    case 'CPUCreditUsage': v = Math.max(0, 1.2 + 4.5 * load + 0.5 * n()); break;
+    case 'ReplicaLag': v = db.replicaOf ? Math.max(0, 0.3 + 2.5 * load * load + 1.2 * Math.max(0, n('spike')) ** 6 * 40) : 0; break;
+    case 'EBSIOBalance%': case 'EBSByteBalance%': v = Math.max(0, Math.min(100, 97 - 20 * load + 2 * n())); break;
+    default: v = 0;
+  }
+  const wiggle = Math.abs(n('stat'));
+  if (stat === 'Maximum') v *= 1.15 + 0.35 * wiggle * (period / 3600 > 1 ? 1.6 : 1);
+  if (stat === 'Minimum') v *= 0.85 - 0.3 * wiggle;
+  if (stat === 'Sum') v *= period / 60;
+  if (stat === 'SampleCount') v = period / 60;
+  if (metric === 'CPUUtilization' || metric.endsWith('%') || metric === 'BurstBalance') v = Math.min(100, v);
+  return Math.max(0, v);
+}
+
+function rdsMetrics(q) {
+  const region = checkRegion(String(q.region ?? ''));
+  const inv = state.regions[region];
+  const id = rdsName(String(q.id ?? ''), 'database id');
+  const metrics = [...new Set(String(q.metrics ?? '').split(',').filter(Boolean))];
+  if (!metrics.length || metrics.length > METRICS.length) throw new UserError(`Ask for 1 to ${METRICS.length} metrics.`);
+  for (const m of metrics) if (!METRICS.includes(m)) throw new UserError(`Unknown metric: ${m}`);
+  const period = Number(q.period);
+  if (!PERIODS.includes(period)) throw new UserError(`Period must be one of ${PERIODS.join(', ')} seconds.`);
+  const stat = String(q.stat ?? 'Average');
+  if (!STATS.includes(stat)) throw new UserError(`Unknown statistic: ${stat}`);
+  const now = Math.floor(Date.now() / 1000);
+  const start = Number(q.start);
+  const end = Number(q.end);
+  if (!(end > start) || end > now + 3600 || start < now - 455 * 86400) throw new UserError('Pick a time range within the last 15 months.');
+  if ((end - start) / period > 1500) throw new UserError('Too many points for that range: pick a longer period.');
+  const db = inv.dbs.find((d) => d.id === id);
+  const series = Object.fromEntries(metrics.map((m) => [m, []]));
+  if (db) {
+    // CloudWatch keeps 1-minute points for 15 days, 5-minute for 63 days, hourly after.
+    const created = Date.parse(db.created) / 1000;
+    // A short gap, as after a reboot or failover two days ago.
+    const gapAt = Math.floor((now - 2 * 86400) / 3600) * 3600 + 1800;
+    for (let t = Math.ceil(start / period) * period; t < Math.min(end, now - 60); t += period) {
+      const age = now - t;
+      if (t < created || (age > 15 * 86400 && period < 300) || (age > 63 * 86400 && period < 3600)) continue;
+      if (period <= 300 && t >= gapAt && t < gapAt + 900) continue;
+      if (db.status === 'stopped') continue;
+      for (const m of metrics) {
+        if (m === 'ReplicaLag' && !db.replicaOf) continue;
+        if (m === 'BurstBalance' && db.storageType !== 'gp2') continue;
+        if ((m === 'CPUCreditBalance' || m === 'CPUCreditUsage') && !/^db\.t\d/.test(db.class)) continue;
+        series[m].push([t, +synth(db, m, t, period, stat).toPrecision(6)]);
+      }
+    }
+  }
+  return { id, period, stat, start, end, series, messages: [] };
 }

@@ -58,6 +58,24 @@ $handler = function (CommandInterface $cmd) use (&$calls, &$rules, &$failAuthori
         'DescribeVpcs' => ['Vpcs' => [['VpcId' => 'vpc-1', 'CidrBlock' => '10.0.0.0/16']]],
         'DescribeManagedPrefixLists' => ['PrefixLists' => []],
         'AuthorizeSecurityGroupIngress', 'AuthorizeSecurityGroupEgress' => ['SecurityGroupRules' => [['SecurityGroupRuleId' => 'sgr-new']]],
+        'DescribeReservedInstances' => ['ReservedInstances' => [['ReservedInstancesId' => 'ri-1', 'InstanceType' => 'm6i.large', 'InstanceCount' => 2, 'State' => 'active',
+            'Start' => new Aws\Api\DateTimeResult('2026-01-01T00:00:00Z'), 'End' => new Aws\Api\DateTimeResult('2027-01-01T00:00:00Z'), 'Duration' => 31536000,
+            'OfferingType' => 'Partial Upfront', 'ProductDescription' => 'Linux/UNIX', 'Scope' => 'Region', 'FixedPrice' => 840.0,
+            'RecurringCharges' => [['RecurringChargeAmount' => 0.048, 'RecurringChargeFrequency' => 'Hourly']]]]],
+        'DescribeReservedDBInstances' => ['ReservedDBInstances' => [['ReservedDBInstanceId' => 'db-ri', 'DBInstanceClass' => 'db.t3.medium', 'DBInstanceCount' => 1,
+            'StartTime' => new Aws\Api\DateTimeResult('2026-01-01T00:00:00Z'), 'Duration' => 31536000, 'ProductDescription' => 'mysql', 'MultiAZ' => false, 'State' => 'active']]],
+        'DescribeDBParameterGroups' => ['DBParameterGroups' => [['DBParameterGroupName' => 'tuned', 'DBParameterGroupFamily' => 'mysql8.0', 'Description' => 'mine']]],
+        'DescribeOptionGroups' => ['OptionGroupsList' => [['OptionGroupName' => 'audit', 'EngineName' => 'mysql', 'MajorEngineVersion' => '8.0',
+            'Options' => [['OptionName' => 'MARIADB_AUDIT_PLUGIN', 'OptionSettings' => [['Name' => 'SERVER_AUDIT_EVENTS', 'Value' => 'CONNECT']]]]]]],
+        'DescribeDBParameters' => ['Parameters' => [
+            ['ParameterName' => 'max_connections', 'ParameterValue' => '500', 'Source' => 'user', 'ApplyType' => 'dynamic', 'IsModifiable' => true],
+            ['ParameterName' => 'binlog_format', 'Source' => 'engine-default', 'ApplyType' => 'dynamic', 'IsModifiable' => true],
+        ]],
+        'DescribeEngineDefaultParameters' => ['EngineDefaults' => ['Parameters' => [['ParameterName' => 'max_connections', 'ParameterValue' => '{DBInstanceClassMemory/12582880}']]]],
+        'GetMetricData' => ['MetricDataResults' => [
+            ['Id' => 'm0', 'Timestamps' => [new Aws\Api\DateTimeResult('@' . (time() - 600)), new Aws\Api\DateTimeResult('@' . (time() - 1200))], 'Values' => [12.5, 10.0]],
+            ['Id' => 'm1', 'Timestamps' => [], 'Values' => []],
+        ]],
         default => [],
     };
     if ($r === null) {
@@ -87,6 +105,30 @@ check('public AMI fetched by filter', $byFilter && $byFilter[0][1]['Filters'][0]
 check('eip, key pair, subnet', $inv['addresses'][0]['id'] === 'eipalloc-0eeeeeeeeeeeeeee6' && $inv['keyPairs'][0]['name'] === 'laptop' && $inv['subnets'][0]['name'] === 'public-a');
 check('rds denied becomes warning', count($inv['warnings']) === 1 && str_contains($inv['warnings'][0], 'AccessDenied'));
 check('bad region refused', err(fn() => Inventory::load('eu-west-1'))?->getMessage() === 'Unknown region: eu-west-1');
+
+check('reserved EC2 instance', $inv['reservedInstances'][0]['count'] === 2 && $inv['reservedInstances'][0]['end'] === '2027-01-01T00:00:00Z' && abs($inv['reservedInstances'][0]['recurring'] - 0.048) < 1e-9);
+check('reserved DB end worked out', $inv['dbReserved'][0]['end'] === '2027-01-01T00:00:00Z' && $inv['dbReserved'][0]['product'] === 'mysql');
+check('parameter and option groups', $inv['dbParamGroups'][0]['family'] === 'mysql8.0' && $inv['dbOptionGroups'][0]['options'][0]['settings'][0]['value'] === 'CONNECT');
+$db = Inventory::db(['DBInstanceIdentifier' => 'app-db', 'Engine' => 'mysql', 'DBInstanceClass' => 'db.t3.medium', 'AllocatedStorage' => 100, 'MultiAZ' => true,
+    'DBParameterGroups' => [['DBParameterGroupName' => 'tuned', 'ParameterApplyStatus' => 'pending-reboot']], 'BackupRetentionPeriod' => 0,
+    'PendingModifiedValues' => ['DBInstanceClass' => 'db.t3.large'], 'TagList' => [['Key' => 'Name', 'Value' => 'App']]]);
+check('db details', $db['class'] === 'db.t3.medium' && $db['multiAz'] && $db['paramGroups'][0]['status'] === 'pending-reboot' && $db['pending'] === ['class' => 'db.t3.large'] && $db['tags']['Name'] === 'App');
+
+// RDS: parameters and graphs (read-only)
+$pp = Rds::params('us-west-2', 'tuned', true);
+check('params', count($pp['params']) === 2 && $pp['params'][0]['value'] === '500' && $pp['params'][1]['value'] === null && $pp['family'] === 'mysql8.0' && isset($pp['defaults']['max_connections']));
+check('params bad name', str_contains((string)err(fn() => Rds::params('us-west-2', 'x; rm', false))?->getMessage(), 'Bad parameter group'));
+$mq = fn($over) => Rds::metrics('us-west-2', $over + ['id' => 'app-db', 'metrics' => 'CPUUtilization,ReadIOPS', 'start' => time() - 3600, 'end' => time(), 'period' => 60, 'stat' => 'Average']);
+$calls = [];
+$m = $mq([]);
+$gm = array_values(array_filter($calls, fn($c) => $c[0] === 'GetMetricData'))[0][1];
+check('metrics query', $gm['MetricDataQueries'][0]['MetricStat']['Metric']['Dimensions'][0] === ['Name' => 'DBInstanceIdentifier', 'Value' => 'app-db'] && $gm['MetricDataQueries'][1]['MetricStat']['Metric']['MetricName'] === 'ReadIOPS');
+check('metrics sorted oldest first', count($m['series']['CPUUtilization']) === 2 && $m['series']['CPUUtilization'][0][1] === 10.0 && $m['series']['ReadIOPS'] === []);
+check('metrics unknown metric', str_contains((string)err(fn() => $mq(['metrics' => 'CPUUtilization,Evil']))?->getMessage(), 'Unknown metric'));
+check('metrics bad period', str_contains((string)err(fn() => $mq(['period' => 7]))?->getMessage(), 'Period'));
+check('metrics too many points', str_contains((string)err(fn() => $mq(['start' => time() - 30 * 86400]))?->getMessage(), 'Too many points'));
+check('metrics too old', str_contains((string)err(fn() => $mq(['start' => time() - 500 * 86400, 'period' => 86400]))?->getMessage(), '15 months'));
+check('metrics bad stat', str_contains((string)err(fn() => $mq(['stat' => 'p99; drop']))?->getMessage(), 'Unknown statistic'));
 
 $base = array_map(fn($r) => ['id' => $r['id'], 'fp' => $r['fp']], $inv['rules']);
 $who = ['ip' => '1.2.3.4', 'email' => 't@example.com'];

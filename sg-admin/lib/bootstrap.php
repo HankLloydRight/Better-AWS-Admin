@@ -5,6 +5,7 @@ require __DIR__ . '/../vendor/autoload.php';
 require __DIR__ . '/Inventory.php';
 require __DIR__ . '/RuleChanges.php';
 require __DIR__ . '/Ec2Changes.php';
+require __DIR__ . '/Rds.php';
 require __DIR__ . '/ChangeLog.php';
 require __DIR__ . '/Auth.php';
 
@@ -54,6 +55,11 @@ final class App
     public static function rds(string $region): Aws\Rds\RdsClient
     {
         return self::sdk()->createRds(['region' => self::checkRegion($region)]);
+    }
+
+    public static function cloudwatch(string $region): Aws\CloudWatch\CloudWatchClient
+    {
+        return self::sdk()->createCloudWatch(['region' => self::checkRegion($region)]);
     }
 
     public static function sts(): Aws\Sts\StsClient

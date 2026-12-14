@@ -6,8 +6,9 @@ use GuzzleHttp\Promise\Utils;
 /**
  * Everything the UI needs about one region, fetched in parallel and flattened
  * into plain arrays: groups, rules, network interfaces, instances, databases,
- * VPCs, prefix lists, and the EC2 storage and addressing around instances
- * (volumes, snapshots, AMIs, Elastic IPs, key pairs, subnets). Names, links
+ * VPCs, prefix lists, the EC2 storage and addressing around instances
+ * (volumes, snapshots, AMIs, Elastic IPs, key pairs, subnets), reservations,
+ * and RDS parameter and option groups. Names, links
  * and warnings are worked out in the browser.
  */
 final class Inventory
@@ -21,7 +22,8 @@ final class Inventory
             'groups' => [], 'rules' => [], 'enis' => [], 'instances' => [],
             'dbs' => [], 'vpcs' => [], 'prefixLists' => [],
             'volumes' => [], 'snapshots' => [], 'images' => [], 'addresses' => [],
-            'keyPairs' => [], 'subnets' => [], 'warnings' => [],
+            'keyPairs' => [], 'subnets' => [], 'reservedInstances' => [],
+            'dbReserved' => [], 'dbParamGroups' => [], 'dbOptionGroups' => [], 'warnings' => [],
         ];
 
         $jobs = [
@@ -38,6 +40,10 @@ final class Inventory
             'addresses' => [$ec2, 'DescribeAddresses', [], 'Addresses', [self::class, 'address']],
             'keyPairs' => [$ec2, 'DescribeKeyPairs', [], 'KeyPairs', [self::class, 'keyPair']],
             'subnets' => [$ec2, 'DescribeSubnets', [], 'Subnets', [self::class, 'subnet']],
+            'reservedInstances' => [$ec2, 'DescribeReservedInstances', [], 'ReservedInstances', [self::class, 'reservedInstance']],
+            'dbReserved' => [$rds, 'DescribeReservedDBInstances', [], 'ReservedDBInstances', [self::class, 'dbReserved']],
+            'dbParamGroups' => [$rds, 'DescribeDBParameterGroups', [], 'DBParameterGroups', [self::class, 'dbParamGroup']],
+            'dbOptionGroups' => [$rds, 'DescribeOptionGroups', [], 'OptionGroupsList', [self::class, 'dbOptionGroup']],
         ];
 
         $promises = [];
@@ -335,6 +341,8 @@ final class Inventory
 
     public static function db(array $d): array
     {
+        $tags = self::tags($d['TagList'] ?? null);
+        $pending = $d['PendingModifiedValues'] ?? [];
         return [
             'id' => $d['DBInstanceIdentifier'],
             'engine' => $d['Engine'] ?? '',
@@ -343,6 +351,154 @@ final class Inventory
             'port' => $d['Endpoint']['Port'] ?? null,
             'public' => (bool)($d['PubliclyAccessible'] ?? false),
             'groups' => array_map(fn($g) => $g['VpcSecurityGroupId'], $d['VpcSecurityGroups'] ?? []),
+            'tags' => $tags,
+            'arn' => $d['DBInstanceArn'] ?? null,
+            'resourceId' => $d['DbiResourceId'] ?? null,
+            'class' => $d['DBInstanceClass'] ?? '',
+            'version' => $d['EngineVersion'] ?? '',
+            'license' => $d['LicenseModel'] ?? '',
+            'dbName' => $d['DBName'] ?? null,
+            'storage' => (int)($d['AllocatedStorage'] ?? 0),
+            'maxStorage' => isset($d['MaxAllocatedStorage']) ? (int)$d['MaxAllocatedStorage'] : null,
+            'storageType' => $d['StorageType'] ?? '',
+            'iops' => isset($d['Iops']) ? (int)$d['Iops'] : null,
+            'throughput' => isset($d['StorageThroughput']) ? (int)$d['StorageThroughput'] : null,
+            'encrypted' => (bool)($d['StorageEncrypted'] ?? false),
+            'multiAz' => (bool)($d['MultiAZ'] ?? false),
+            'az' => $d['AvailabilityZone'] ?? null,
+            'secondaryAz' => $d['SecondaryAvailabilityZone'] ?? null,
+            'vpcId' => $d['DBSubnetGroup']['VpcId'] ?? null,
+            'subnetGroup' => $d['DBSubnetGroup']['DBSubnetGroupName'] ?? null,
+            'subnets' => array_values(array_map(fn($s) => $s['SubnetIdentifier'] ?? '', $d['DBSubnetGroup']['Subnets'] ?? [])),
+            'paramGroups' => array_values(array_map(fn($p) => [
+                'name' => $p['DBParameterGroupName'] ?? '',
+                'status' => $p['ParameterApplyStatus'] ?? '',
+            ], $d['DBParameterGroups'] ?? [])),
+            'optionGroups' => array_values(array_map(fn($o) => [
+                'name' => $o['OptionGroupName'] ?? '',
+                'status' => $o['Status'] ?? '',
+            ], $d['OptionGroupMemberships'] ?? [])),
+            'backupRetention' => (int)($d['BackupRetentionPeriod'] ?? 0),
+            'backupWindow' => $d['PreferredBackupWindow'] ?? null,
+            'maintenanceWindow' => $d['PreferredMaintenanceWindow'] ?? null,
+            'latestRestorable' => self::time($d['LatestRestorableTime'] ?? null),
+            'created' => self::time($d['InstanceCreateTime'] ?? null),
+            'autoMinorUpgrade' => (bool)($d['AutoMinorVersionUpgrade'] ?? false),
+            'deletionProtection' => (bool)($d['DeletionProtection'] ?? false),
+            'caCert' => $d['CACertificateIdentifier'] ?? null,
+            'caValidTill' => self::time($d['CertificateDetails']['ValidTill'] ?? null),
+            'performanceInsights' => (bool)($d['PerformanceInsightsEnabled'] ?? false),
+            'monitoringInterval' => (int)($d['MonitoringInterval'] ?? 0),
+            'iamAuth' => (bool)($d['IAMDatabaseAuthenticationEnabled'] ?? false),
+            'logExports' => array_values($d['EnabledCloudwatchLogsExports'] ?? []),
+            'replicaOf' => $d['ReadReplicaSourceDBInstanceIdentifier'] ?? null,
+            'replicas' => array_values($d['ReadReplicaDBInstanceIdentifiers'] ?? []),
+            'clusterId' => $d['DBClusterIdentifier'] ?? null,
+            'pending' => array_filter([
+                'class' => $pending['DBInstanceClass'] ?? null,
+                'storage' => $pending['AllocatedStorage'] ?? null,
+                'version' => $pending['EngineVersion'] ?? null,
+                'multiAz' => isset($pending['MultiAZ']) ? ($pending['MultiAZ'] ? 'on' : 'off') : null,
+            ], fn($v) => $v !== null),
+        ];
+    }
+
+    /** Reserved EC2 instances. Ends are worked out from start + duration. */
+    public static function reservedInstance(array $r): array
+    {
+        $start = self::time($r['Start'] ?? null);
+        return [
+            'id' => $r['ReservedInstancesId'],
+            'type' => $r['InstanceType'] ?? '',
+            'count' => (int)($r['InstanceCount'] ?? 0),
+            'state' => $r['State'] ?? '',
+            'start' => $start,
+            'end' => self::time($r['End'] ?? null),
+            'duration' => (int)($r['Duration'] ?? 0),
+            'offering' => $r['OfferingType'] ?? '',
+            'offeringClass' => $r['OfferingClass'] ?? '',
+            'product' => $r['ProductDescription'] ?? '',
+            'scope' => $r['Scope'] ?? 'Region',
+            'az' => $r['AvailabilityZone'] ?? null,
+            'tenancy' => $r['InstanceTenancy'] ?? 'default',
+            'fixedPrice' => (float)($r['FixedPrice'] ?? 0),
+            'usagePrice' => (float)($r['UsagePrice'] ?? 0),
+            'recurring' => self::recurring($r['RecurringCharges'] ?? []),
+            'currency' => $r['CurrencyCode'] ?? 'USD',
+            'tags' => self::tags($r['Tags'] ?? null),
+        ];
+    }
+
+    /** Reserved RDS instances. AWS gives a start and a duration, no end. */
+    public static function dbReserved(array $r): array
+    {
+        $start = self::time($r['StartTime'] ?? null);
+        $dur = (int)($r['Duration'] ?? 0);
+        return [
+            'id' => $r['ReservedDBInstanceId'],
+            'leaseId' => $r['LeaseId'] ?? null,
+            'class' => $r['DBInstanceClass'] ?? '',
+            'count' => (int)($r['DBInstanceCount'] ?? 0),
+            'state' => $r['State'] ?? '',
+            'start' => $start,
+            'end' => $start && $dur ? gmdate('Y-m-d\TH:i:s\Z', strtotime($start) + $dur) : null,
+            'duration' => $dur,
+            'offering' => $r['OfferingType'] ?? '',
+            'product' => $r['ProductDescription'] ?? '',
+            'multiAz' => (bool)($r['MultiAZ'] ?? false),
+            'fixedPrice' => (float)($r['FixedPrice'] ?? 0),
+            'usagePrice' => (float)($r['UsagePrice'] ?? 0),
+            'recurring' => self::recurring($r['RecurringCharges'] ?? []),
+            'currency' => $r['CurrencyCode'] ?? 'USD',
+        ];
+    }
+
+    /** Hourly recurring charges, summed. */
+    private static function recurring(array $charges): float
+    {
+        $t = 0.0;
+        foreach ($charges as $c) {
+            if (($c['RecurringChargeFrequency'] ?? 'Hourly') === 'Hourly') {
+                $t += (float)($c['RecurringChargeAmount'] ?? 0);
+            }
+        }
+        return $t;
+    }
+
+    public static function dbParamGroup(array $p): array
+    {
+        return [
+            'id' => $p['DBParameterGroupName'],
+            'family' => $p['DBParameterGroupFamily'] ?? '',
+            'description' => $p['Description'] ?? '',
+            'arn' => $p['DBParameterGroupArn'] ?? null,
+        ];
+    }
+
+    public static function dbOptionGroup(array $o): array
+    {
+        return [
+            'id' => $o['OptionGroupName'],
+            'engine' => $o['EngineName'] ?? '',
+            'majorVersion' => $o['MajorEngineVersion'] ?? '',
+            'description' => $o['OptionGroupDescription'] ?? '',
+            'vpcId' => $o['VpcId'] ?? null,
+            'arn' => $o['OptionGroupArn'] ?? null,
+            'options' => array_values(array_map(fn($x) => [
+                'name' => $x['OptionName'] ?? '',
+                'description' => $x['OptionDescription'] ?? '',
+                'version' => $x['OptionVersion'] ?? null,
+                'port' => isset($x['Port']) ? (int)$x['Port'] : null,
+                'persistent' => (bool)($x['Persistent'] ?? false),
+                'permanent' => (bool)($x['Permanent'] ?? false),
+                'groups' => array_values(array_map(fn($g) => $g['VpcSecurityGroupId'] ?? '', $x['VpcSecurityGroupMemberships'] ?? [])),
+                'settings' => array_values(array_map(fn($st) => [
+                    'name' => $st['Name'] ?? '',
+                    'value' => $st['Value'] ?? '',
+                    'default' => $st['DefaultValue'] ?? null,
+                    'description' => $st['Description'] ?? '',
+                ], $x['OptionSettings'] ?? [])),
+            ], $o['Options'] ?? [])),
         ];
     }
 

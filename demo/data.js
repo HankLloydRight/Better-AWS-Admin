@@ -61,7 +61,8 @@ const PUBLIC_AMIS = {
 function region(name, spec, now) {
   const inv = {
     region: name, groups: [], rules: [], enis: [], instances: [], dbs: [], vpcs: [], prefixLists: [],
-    volumes: [], snapshots: [], images: [], addresses: [], keyPairs: [], subnets: [], warnings: [],
+    volumes: [], snapshots: [], images: [], addresses: [], keyPairs: [], subnets: [],
+    reservedInstances: [], dbReserved: [], dbParamGroups: [], dbOptionGroups: [], warnings: [],
   };
   const iso = (msAgo) => new Date(now - msAgo).toISOString().replace(/\.\d+Z$/, 'Z');
   const daysAgo = (d) => iso(d * 864e5);
@@ -187,14 +188,59 @@ function region(name, spec, now) {
     });
   }
   for (const d of spec.dbs || []) {
+    const pg = d.paramGroup || `default.${d.family}`;
     inv.dbs.push({
-      id: d.name, engine: d.engine, status: 'available', host: `${d.name}.c0demo0example.${name}.rds.amazonaws.com`,
-      port: d.port, public: !!d.public, groups: d.groups.map(sg),
+      id: d.name, engine: d.engine, status: d.status || 'available', host: `${d.name}.c0demo0example.${name}.rds.amazonaws.com`,
+      port: d.port, public: !!d.public, groups: d.groups.map(sg), tags: d.tag ? { Name: d.tag, env: d.env || 'prod' } : { env: d.env || 'prod' },
+      arn: `arn:aws:rds:${name}:${ACCOUNT}:db:${d.name}`, resourceId: `db-${hexId(`dbi:${d.name}`, 26).toUpperCase()}`,
+      class: d.class, version: d.version, license: d.engine === 'mysql' || d.engine === 'mariadb' ? 'general-public-license' : 'postgresql-license',
+      dbName: d.dbName || null, storage: d.storage || 100, maxStorage: d.maxStorage || null, storageType: d.storageType || 'gp3',
+      iops: d.iops ?? ((d.storageType || 'gp3') === 'gp3' ? 3000 : null), throughput: (d.storageType || 'gp3') === 'gp3' ? 125 : null,
+      encrypted: d.encrypted ?? true, multiAz: !!d.multiAz, az: `${name}a`, secondaryAz: d.multiAz ? `${name}b` : null,
+      vpcId: vpcId(d.vpc), subnetGroup: `${d.vpc}-db-subnets`, subnets: [subnetId(d.vpc)],
+      paramGroups: [{ name: pg, status: d.pgStatus || 'in-sync' }],
+      optionGroups: [{ name: d.optionGroup || `default:${d.engine}-${d.major.replace('.', '-')}`, status: 'in-sync' }],
+      backupRetention: d.backups ?? 7, backupWindow: '07:10-07:40', maintenanceWindow: 'sun:08:00-sun:08:30',
+      latestRestorable: d.backups === 0 ? null : iso(5 * 60e3), created: daysAgo(d.days || 400),
+      autoMinorUpgrade: d.autoMinor ?? true, deletionProtection: d.deletionProtection ?? true,
+      caCert: 'rds-ca-rsa2048-g1', caValidTill: daysAgo(-(d.caDays ?? 600)),
+      performanceInsights: !!d.pi, monitoringInterval: d.monitoring || 0, iamAuth: false,
+      logExports: d.logs || [], replicaOf: d.replicaOf || null, replicas: d.replicas || [], clusterId: null, pending: d.pending || {},
     });
     inv.enis.push({
       id: eniId(`rds:${d.name}`), name: '', tags: {}, groups: d.groups.map(sg), type: 'interface', description: 'RDSNetworkInterface',
       instanceId: null, requester: 'amazon-rds', privateIp: d.privateIp, publicIp: null, status: 'in-use', vpcId: vpcId(d.vpc),
       subnetId: subnetId(d.vpc), az: `${name}a`, deviceIndex: 1, allocationId: null, requesterManaged: true,
+    });
+  }
+  for (const p of spec.paramGroups || []) {
+    inv.dbParamGroups.push({ id: p.name, family: p.family, description: p.description || `Default parameter group for ${p.family}`, arn: `arn:aws:rds:${name}:${ACCOUNT}:pg:${p.name}` });
+  }
+  for (const o of spec.optionGroups || []) {
+    inv.dbOptionGroups.push({
+      id: o.name, engine: o.engine, majorVersion: o.major, description: o.description || `Default option group for ${o.engine} ${o.major}`, vpcId: null,
+      arn: `arn:aws:rds:${name}:${ACCOUNT}:og:${o.name}`, options: o.options || [],
+    });
+  }
+  // Reservations: start `days` ago, for a 1- or 3-year term.
+  for (const r of spec.reserved || []) {
+    const start = daysAgo(r.days);
+    const duration = (r.years || 1) * 365 * 86400;
+    inv.reservedInstances.push({
+      id: `${hexId(`ri:${name}:${r.type}:${r.days}`, 8)}-${hexId(`ri2:${name}:${r.type}`, 4)}-4${hexId(`ri3:${r.days}`, 3)}-8${hexId(`ri4:${r.type}`, 3)}-${hexId(`ri5:${name}:${r.type}:${r.days}`, 12)}`,
+      type: r.type, count: r.count || 1, state: r.state || (r.days > (r.years || 1) * 365 ? 'retired' : 'active'), start,
+      end: new Date(Date.parse(start) + duration * 1000).toISOString().replace(/\.\d+Z$/, 'Z'), duration,
+      offering: r.offering || 'No Upfront', offeringClass: r.class || 'standard', product: r.product || 'Linux/UNIX', scope: r.az ? 'Availability Zone' : 'Region',
+      az: r.az ? `${name}${r.az}` : null, tenancy: 'default', fixedPrice: r.upfront || 0, usagePrice: 0, recurring: r.hourly || 0, currency: 'USD', tags: r.tag ? { Name: r.tag } : {},
+    });
+  }
+  for (const r of spec.dbReserved || []) {
+    const duration = (r.years || 1) * 365 * 86400;
+    inv.dbReserved.push({
+      id: r.id, leaseId: `${hexId(`lease:${r.id}`, 8)}-${hexId(`lease2:${r.id}`, 4)}-${hexId(`lease3:${r.id}`, 4)}-${hexId(`lease4:${r.id}`, 4)}-${hexId(`lease5:${r.id}`, 12)}`,
+      class: r.class, count: r.count || 1, state: r.state || (r.days > (r.years || 1) * 365 ? 'retired' : 'active'), start: daysAgo(r.days),
+      end: new Date(Date.parse(daysAgo(r.days)) + duration * 1000).toISOString().replace(/\.\d+Z$/, 'Z'), duration,
+      offering: r.offering || 'No Upfront', product: r.product, multiAz: !!r.multiAz, fixedPrice: r.upfront || 0, usagePrice: 0, recurring: r.hourly || 0, currency: 'USD',
     });
   }
   for (const e of spec.enis || []) {
@@ -263,7 +309,42 @@ const SPEC = {
       { id: 'scratch', name: 'scratch space (old)', size: 500, type: 'st1', days: 200 },
     ],
     eips: [{ ip: '198.51.100.40', instance: 'bastion-1', name: 'bastion' }, { ip: '198.51.100.44' }],
-    dbs: [{ name: 'prod-postgres', engine: 'postgres', port: 5432, vpc: 'prod', groups: ['rds-prod'], privateIp: '10.20.5.30' }],
+    dbs: [
+      { name: 'prod-postgres', tag: 'Production database', engine: 'postgres', version: '16.4', major: '16', family: 'postgres16', class: 'db.r6g.large', multiAz: true,
+        storage: 400, maxStorage: 1000, port: 5432, vpc: 'prod', groups: ['rds-prod'], privateIp: '10.20.5.30', dbName: 'app', paramGroup: 'prod-postgres16',
+        replicas: ['prod-postgres-replica'], pi: true, monitoring: 60, logs: ['postgresql'], days: 700 },
+      { name: 'prod-postgres-replica', tag: 'Reporting replica', engine: 'postgres', version: '16.4', major: '16', family: 'postgres16', class: 'db.r6g.large',
+        storage: 400, port: 5432, vpc: 'prod', groups: ['rds-prod'], privateIp: '10.20.5.31', paramGroup: 'prod-postgres16', replicaOf: 'prod-postgres', backups: 0, days: 300 },
+      { name: 'analytics-mysql', engine: 'mysql', version: '8.0.39', major: '8.0', family: 'mysql8.0', class: 'db.t3.medium', storage: 200, storageType: 'gp2', iops: null,
+        port: 3306, vpc: 'prod', groups: ['rds-prod'], privateIp: '10.20.5.40', optionGroup: 'mysql-audit', backups: 0, deletionProtection: false,
+        pgStatus: 'pending-reboot', paramGroup: 'analytics-mysql8', env: 'analytics', days: 500, pending: { class: 'db.t3.large' } },
+    ],
+    paramGroups: [
+      { name: 'default.postgres16', family: 'postgres16' },
+      { name: 'prod-postgres16', family: 'postgres16', description: 'Production: more connections, slow-query log, pg_stat_statements' },
+      { name: 'default.mysql8.0', family: 'mysql8.0' },
+      { name: 'analytics-mysql8', family: 'mysql8.0', description: 'Analytics: big sort buffers, long timeouts' },
+      { name: 'old-mysql57-tuning', family: 'mysql5.7', description: 'Left from the MySQL 5.7 days' },
+    ],
+    optionGroups: [
+      { name: 'default:postgres-16', engine: 'postgres', major: '16' },
+      { name: 'default:mysql-8-0', engine: 'mysql', major: '8.0' },
+      { name: 'mysql-audit', engine: 'mysql', major: '8.0', description: 'MySQL with the MariaDB audit plugin',
+        options: [{ name: 'MARIADB_AUDIT_PLUGIN', description: 'MariaDB Audit Plugin', version: null, port: null, persistent: false, permanent: false, groups: [],
+          settings: [{ name: 'SERVER_AUDIT_EVENTS', value: 'CONNECT,QUERY_DDL', default: 'CONNECT', description: 'Which events to log' },
+            { name: 'SERVER_AUDIT_FILE_ROTATIONS', value: '9', default: '9', description: 'Log files to keep' },
+            { name: 'SERVER_AUDIT_EXCL_USERS', value: 'rdsadmin', default: '', description: 'Users not logged' }] }] },
+    ],
+    reserved: [
+      { type: 'm6i.large', count: 2, days: 160, years: 1, offering: 'Partial Upfront', upfront: 840, hourly: 0.048, tag: 'web servers' },
+      { type: 'c6i.xlarge', count: 1, days: 300, years: 1, offering: 'No Upfront', hourly: 0.107 },
+      { type: 't3.micro', count: 1, days: 420, years: 1, offering: 'All Upfront', upfront: 54 },
+    ],
+    dbReserved: [
+      { id: 'prod-postgres-2025', class: 'db.r6g.large', product: 'postgresql', multiAz: true, days: 200, years: 3, offering: 'Partial Upfront', upfront: 3340, hourly: 0.127 },
+      { id: 'analytics-1yr', class: 'db.t3.medium', product: 'mysql', days: 345, years: 1, offering: 'No Upfront', hourly: 0.049 },
+      { id: 'old-mysql-1yr', class: 'db.t3.medium', product: 'mysql', days: 720, years: 1, offering: 'All Upfront', upfront: 390 },
+    ],
     enis: [
       { name: 'alb-a', vpc: 'prod', groups: ['alb-public'], description: 'ELB app/prod-alb/50dc6c495c0c9188', requester: 'amazon-elb', privateIp: '10.20.0.40', publicIp: '198.51.100.41' },
       { name: 'alb-b', vpc: 'prod', groups: ['alb-public'], description: 'ELB app/prod-alb/50dc6c495c0c9188', requester: 'amazon-elb', privateIp: '10.20.4.40', publicIp: '198.51.100.42' },
@@ -298,7 +379,10 @@ const SPEC = {
       { id: 'copy', size: 20, days: 30, description: `Copied ${snapId('us-east-1:w1-root-b')} from us-east-1` },
     ],
     volumes: [{ id: 'stg-old', size: 20, days: 95, from: 'stg-b' }],
-    dbs: [{ name: 'staging-mysql', engine: 'mysql', port: 3306, vpc: 'staging', groups: ['staging-db'], privateIp: '10.30.5.20', public: true }],
+    dbs: [{ name: 'staging-mysql', engine: 'mysql', version: '8.0.39', major: '8.0', family: 'mysql8.0', class: 'db.t4g.micro', storage: 20, port: 3306, vpc: 'staging',
+      groups: ['staging-db'], privateIp: '10.30.5.20', public: true, env: 'staging', backups: 1, deletionProtection: false, caDays: 40, days: 200 }],
+    paramGroups: [{ name: 'default.mysql8.0', family: 'mysql8.0' }],
+    optionGroups: [{ name: 'default:mysql-8-0', engine: 'mysql', major: '8.0' }],
   },
   'us-west-2': {
     vpcs: [{ name: 'tools', cidrs: ['10.40.0.0/16'] }],
@@ -324,6 +408,7 @@ const SPEC = {
       { id: 'sgadmin-a', vol: 'sg-admin:/dev/xvda', size: 20, days: 5, name: 'sg-admin before PHP 8.4' },
     ],
     eips: [{ ip: '203.0.113.60', instance: 'sg-admin' }, { ip: '203.0.113.61', instance: 'vpn-gw', name: 'vpn endpoint' }],
+    reserved: [{ type: 't4g.small', count: 1, days: 320, years: 1, az: 'a', offering: 'All Upfront', upfront: 106 }],
   },
 };
 
@@ -343,4 +428,70 @@ export function seed(now = Date.now()) {
       steps: [{ op: 'error', ok: false, error: 'InvalidPermission.Duplicate: the specified rule "peer: 192.0.2.0/24, TCP, from port: 3000, to port: 3000, ALLOW" already exists' }] },
   ];
   return { regions, log };
+}
+
+// ---------------------------------------------------------------- RDS parameters
+
+/** A few real-looking parameters per family: [name, default, apply type, data type, allowed, description]. */
+const PARAMS = {
+  postgres16: [
+    ['max_connections', 'LEAST({DBInstanceClassMemory/9531392},5000)', 'static', 'integer', '6-262143', 'Sets the maximum number of concurrent connections.'],
+    ['shared_buffers', '{DBInstanceClassMemory/32768}', 'static', 'integer', '16-1073741823', 'Sets the number of shared memory buffers used by the server.'],
+    ['work_mem', '4096', 'dynamic', 'integer', '64-2147483647', 'Sets the maximum memory to be used for query workspaces.'],
+    ['maintenance_work_mem', 'GREATEST({DBInstanceClassMemory*1024/63963136},65536)', 'dynamic', 'integer', '1024-2147483647', 'Sets the maximum memory to be used for maintenance operations.'],
+    ['log_min_duration_statement', '-1', 'dynamic', 'integer', '-1-2147483647', 'Sets the minimum execution time above which statements will be logged.'],
+    ['shared_preload_libraries', 'pg_stat_statements', 'static', 'list', 'auto_explain,orafce,pg_cron,pg_stat_statements,pglogical', 'Lists shared libraries to preload into server.'],
+    ['rds.force_ssl', '1', 'dynamic', 'boolean', '0,1', 'Force SSL connections.'],
+    ['random_page_cost', '4', 'dynamic', 'real', '0-2147483647', 'Sets the planners estimate of the cost of a nonsequentially fetched disk page.'],
+    ['effective_cache_size', '{DBInstanceClassMemory/16384}', 'dynamic', 'integer', '1-2147483647', 'Sets the planners assumption about the size of the disk cache.'],
+    ['idle_in_transaction_session_timeout', '86400000', 'dynamic', 'integer', '0-2147483647', 'Sets the maximum allowed duration of any idling transaction.'],
+    ['autovacuum_vacuum_scale_factor', '0.1', 'dynamic', 'real', '0-100', 'Number of tuple updates or deletes prior to vacuum as a fraction of reltuples.'],
+    ['timezone', 'UTC', 'dynamic', 'string', '', 'Sets the time zone for displaying and interpreting time stamps.'],
+    ['log_connections', null, 'dynamic', 'boolean', '0,1', 'Logs each successful connection.'],
+    ['statement_timeout', null, 'dynamic', 'integer', '0-2147483647', 'Sets the maximum allowed duration of any statement.'],
+  ],
+  'mysql8.0': [
+    ['max_connections', '{DBInstanceClassMemory/12582880}', 'dynamic', 'integer', '1-100000', 'The number of simultaneous client connections allowed.'],
+    ['innodb_buffer_pool_size', '{DBInstanceClassMemory*3/4}', 'static', 'integer', '134217728-18446744073709551615', 'The size in bytes of the memory buffer InnoDB uses to cache data and indexes.'],
+    ['slow_query_log', '0', 'dynamic', 'boolean', '0,1', 'Enable or disable the slow query log.'],
+    ['long_query_time', '10', 'dynamic', 'float', '0-31536000', 'Queries slower than this many seconds are logged.'],
+    ['sort_buffer_size', '262144', 'dynamic', 'integer', '32768-18446744073709551615', 'Each session that must perform a sort allocates a buffer of this size.'],
+    ['wait_timeout', '28800', 'dynamic', 'integer', '1-31536000', 'Seconds the server waits for activity on a noninteractive connection before closing it.'],
+    ['character_set_server', null, 'dynamic', 'string', 'big5,latin1,utf8,utf8mb4', 'The server default character set.'],
+    ['require_secure_transport', '0', 'dynamic', 'boolean', '0,1', 'Whether client connections must use a secure transport.'],
+    ['binlog_format', 'ROW', 'dynamic', 'string', 'ROW,STATEMENT,MIXED', 'Binary logging format.'],
+    ['time_zone', null, 'dynamic', 'string', 'UTC,US/Eastern,US/Pacific,Europe/London', 'Sets the time zone.'],
+    ['performance_schema', '0', 'static', 'boolean', '0,1', 'Enables or disables the Performance Schema.'],
+  ],
+  'mysql5.7': [
+    ['max_connections', '{DBInstanceClassMemory/12582880}', 'dynamic', 'integer', '1-100000', 'The number of simultaneous client connections allowed.'],
+    ['query_cache_type', '0', 'static', 'integer', '0-2', 'Query cache type.'],
+    ['query_cache_size', '0', 'dynamic', 'integer', '0-18446744073709551615', 'Memory allocated to cache query results.'],
+    ['slow_query_log', '0', 'dynamic', 'boolean', '0,1', 'Enable or disable the slow query log.'],
+  ],
+};
+
+/** Values set in the custom groups (Source "user"). */
+const PARAM_CHANGES = {
+  'prod-postgres16': { max_connections: '800', work_mem: '16384', log_min_duration_statement: '500', random_page_cost: '1.1', 'shared_preload_libraries': 'pg_stat_statements,auto_explain', statement_timeout: '60000' },
+  'analytics-mysql8': { sort_buffer_size: '4194304', wait_timeout: '86400', slow_query_log: '1', long_query_time: '2', performance_schema: '1', character_set_server: 'utf8mb4' },
+  'old-mysql57-tuning': { query_cache_type: '1', query_cache_size: '67108864' },
+};
+
+/** What DescribeDBParameters gives for a group in the demo. */
+export function demoParams(group, family) {
+  const changes = PARAM_CHANGES[group] || {};
+  return (PARAMS[family] || []).map(([pname, def, applyType, dataType, allowed, description]) => {
+    const user = Object.prototype.hasOwnProperty.call(changes, pname);
+    return {
+      name: pname, value: user ? changes[pname] : def, source: user ? 'user' : def === null ? 'engine-default' : 'system', applyType, dataType, allowed,
+      modifiable: pname !== 'binlog_format' || !group.startsWith('default.'), description, minVersion: null,
+    };
+  });
+}
+
+export function demoDefaults(family) {
+  const out = {};
+  for (const [pname, def] of PARAMS[family] || []) if (def !== null) out[pname] = def;
+  return out;
 }

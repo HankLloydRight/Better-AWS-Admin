@@ -1,14 +1,20 @@
-// Better AWS SG Admin: a clearer front end for AWS security groups.
+// Better AWS SG Admin: a clearer front end for AWS security groups, EC2 and RDS.
 import { parseCidr, hostCidr, isEveryone } from './cidr.js';
 import {
   indexRegion, describeTarget, describeCidr, formatPorts, portsText, parsePorts, ruleTarget,
   groupName, effectiveInbound, groupSearchText, PORT_NAMES,
 } from './model.js';
 import { signIn, enroll, passkeyError, passkeysSupported } from './auth.js';
-import { indexEc2, consoleUrl } from './ec2model.js';
+import { indexEc2 } from './ec2model.js';
 import {
   initEc2, LIST_ROUTES, viewList, viewItem, actions, consoleNote, descriptionLine, warningRows, logTarget, logWhat, itemLink,
 } from './ec2.js';
+import { indexRds } from './rdsmodel.js';
+import {
+  initRds, RDS_ROUTES, viewDbList, viewDb, viewParamGroups, viewParamGroup, viewOptionGroups, viewOptionGroup, viewReserved,
+  rdsWarningRows, sizeMeters,
+} from './rds.js';
+import { initCharts } from './charts.js';
 
 // The public demo (tools/build-demo.sh) marks its page with data-demo and
 // answers every request in the browser with made-up data instead of api.php.
@@ -25,6 +31,7 @@ const S = {
   edit: null, // draft while editing one group
   sort: {}, // list kind -> {i: column, dir: 1 | -1}
   unnamedOnly: false,
+  svc: 'ec2', // which service's tabs show: ec2 or rds
 };
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -101,7 +108,7 @@ async function loadRegion(region) {
   delete S.errors[region];
   render();
   try {
-    S.ix[region] = indexEc2(indexRegion(await api('inventory', { query: { region } }), ctx()), ctx());
+    S.ix[region] = indexRds(indexEc2(indexRegion(await api('inventory', { query: { region } }), ctx()), ctx()), ctx());
   } catch (e) {
     S.errors[region] = e.message;
     delete S.ix[region];
@@ -117,7 +124,14 @@ function loadAll() {
 // ---------------------------------------------------------------- chrome
 
 function renderChrome(tab) {
-  for (const a of document.querySelectorAll('.tabs a')) a.classList.toggle('on', a.dataset.tab === tab);
+  for (const a of document.querySelectorAll('.tabs a')) {
+    a.classList.toggle('on', a.dataset.tab === tab);
+    a.hidden = !a.dataset.svc.split(' ').includes(S.svc);
+  }
+  for (const a of document.querySelectorAll('#svc a')) {
+    a.classList.toggle('on', a.dataset.svc === S.svc);
+    a.setAttribute('aria-current', a.dataset.svc === S.svc ? 'true' : 'false');
+  }
   const box = $('#regions');
   box.replaceChildren(
     ...['all', ...regionList()].map((r) =>
@@ -127,7 +141,7 @@ function renderChrome(tab) {
       }, r === 'all' ? 'All regions' : regionName(r)),
     ),
   );
-  const warns = shownRegions().flatMap((r) => [...(S.ix[r]?.warnings || []), ...(S.ix[r]?.ec2Warnings || [])]).filter((w) => w.level !== 'info');
+  const warns = shownRegions().flatMap((r) => [...(S.ix[r]?.warnings || []), ...(S.ix[r]?.ec2Warnings || []), ...(S.ix[r]?.rdsWarnings || [])]).filter((w) => w.level !== 'info');
   const wc = $('#warn-count');
   wc.hidden = !warns.length;
   wc.textContent = warns.length;
@@ -609,24 +623,8 @@ function viewServers() {
 }
 
 function viewResource(region, kind, id) {
-  if (kind !== 'db') return viewItem(kind, region, id);
-  const ix = S.ix[region];
-  if (!ix) return S.loading.has(region) ? h('p', { class: 'muted pad' }, 'Loading…') : regionErrors();
-  const res = ix.resources.find((r) => r.kind === kind && r.id === id);
-  if (!res) return h('p', { class: 'pad' }, 'Not found. ', h('a', { href: '#/servers' }, 'Back to servers'));
-  const it = res.item;
-  const facts = [['Engine', it.engine], ['Status', it.status], ['Endpoint', it.host && `${it.host}:${it.port}`], ['Publicly accessible', it.public ? 'yes' : 'no']];
-  return [
-    h('div', { class: 'crumbs' }, h('a', { href: '#/servers' }, 'Servers'), ' / ', regionName(region)),
-    h('div', { class: 'head' }, h('div', null,
-      h('h1', null, '🛢 ', res.name),
-      h('div', { class: 'id' }, h('code', null, res.id))),
-    h('a', { class: 'btn', href: consoleUrl(region, 'db', res.id), target: '_blank', rel: 'noopener noreferrer' }, 'Open in AWS ↗')),
-    h('dl', { class: 'kv' }, facts.filter(([, v]) => v).map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
-    h('div', { class: 'facts' }, h('div', null, h('h3', null, 'Security groups'),
-      h('div', { class: 'chips' }, res.groups.map((gid) => h('a', { class: 'tag group', href: `#/g/${region}/${gid}` }, groupName(ix.groups.get(gid)) || gid))))),
-    inboundSection(region, ix, res),
-  ];
+  if (kind === 'db') return viewDb(region, id);
+  return viewItem(kind, region, id);
 }
 
 /** "Who can connect": inbound rules from all of a resource's groups. */
@@ -659,7 +657,9 @@ function viewWarnings() {
   let any = false;
   for (const region of shownRegions()) {
     const ix = S.ix[region];
-    if (!ix || !(ix.warnings.length + ix.ec2Warnings.length)) continue;
+    if (!ix || !(ix.warnings.length + ix.ec2Warnings.length + ix.rdsWarnings.length)) continue;
+    const dbRows = rdsWarningRows(region, ['db', 'dbpg', 'dbog', 'dbri']);
+    const riRows = rdsWarningRows(region, ['ri']);
     any = true;
     out.push(h('section', null, h('h2', null, regionName(region)),
       ix.warnings.length ? h('h3', null, 'Security groups') : null,
@@ -671,7 +671,9 @@ function viewWarnings() {
           h('td', null, h('a', { href: `#/g/${region}/${w.groupId}`, class: 'name' }, groupName(g))),
           h('td', null, w.text, r ? h('div', { class: 'muted small' }, `${formatPorts(r)} ${r.egress ? 'to' : 'from'} ${ruleTarget(r)}`) : null));
       }))) : null,
-      ix.ec2Warnings.length ? [h('h3', { class: 'gap' }, 'Instances, storage and addresses'), h('table', { class: 'list' }, h('tbody', null, warningRows(region)))] : null));
+      ix.ec2Warnings.length ? [h('h3', { class: 'gap' }, 'Instances, storage and addresses'), h('table', { class: 'list' }, h('tbody', null, warningRows(region)))] : null,
+      riRows.length ? [h('h3', { class: 'gap' }, 'EC2 reservations'), h('table', { class: 'list' }, h('tbody', null, riRows))] : null,
+      dbRows.length ? [h('h3', { class: 'gap' }, 'Databases'), h('table', { class: 'list' }, h('tbody', null, dbRows))] : null));
   }
   if (!any && !S.loading.size) out.push(h('p', { class: 'pad' }, 'No warnings. 🎉'));
   return out;
@@ -725,7 +727,15 @@ function render() {
   let tab = 'instances'; // also the landing page (#/)
   let content;
   const routeOf = Object.fromEntries(Object.entries(LIST_ROUTES).map(([r, k]) => [k, r]));
-  if (view === 'g') { tab = 'groups'; content = viewGroup(a, b); }
+  if (view === 'databases') { tab = view; content = viewDbList(); }
+  else if (view === 'db-reserved') { tab = view; content = viewReserved('dbri'); }
+  else if (view === 'reserved') { tab = view; content = viewReserved('ri'); }
+  else if (view === 'param-groups') { tab = view; content = viewParamGroups(); }
+  else if (view === 'option-groups') { tab = view; content = viewOptionGroups(); }
+  else if (view === 'pg') { tab = 'param-groups'; content = viewParamGroup(a, b); }
+  else if (view === 'og') { tab = 'option-groups'; content = viewOptionGroup(a, b); }
+  else if (view === 'r' && b === 'db') { tab = 'databases'; content = viewDb(a, c); }
+  else if (view === 'g') { tab = 'groups'; content = viewGroup(a, b); }
   else if (view === 'groups') { tab = 'groups'; content = viewGroups(); }
   else if (view === 'x') { tab = routeOf[a]; content = viewItem(a, b, c); }
   else if (view === 'r') { tab = routeOf[b] || 'instances'; content = viewResource(a, b, c); }
@@ -734,8 +744,11 @@ function render() {
   else if (view === 'warnings') { tab = 'warnings'; content = viewWarnings(); }
   else if (view === 'log') { tab = 'log'; content = viewLog(); }
   else content = viewList(LIST_ROUTES.instances);
+  if (RDS_ROUTES[tab] && tab !== 'reserved') S.svc = 'rds';
+  else if (!['groups', 'warnings', 'log'].includes(tab)) S.svc = 'ec2';
   renderChrome(tab);
   main.replaceChildren(...[content].flat(Infinity).filter(Boolean));
+  sizeMeters(main);
   window.scrollTo(0, scroll);
 }
 
@@ -904,4 +917,6 @@ async function start() {
 }
 
 initEc2({ h, api, S, render, regionName, shownRegions, regionErrors, toast, loadRegion, $, groupName, inboundSection, worldPorts });
+initRds({ h, api, S, render, regionName, shownRegions, regionErrors, groupName, inboundSection });
+initCharts({ h, api });
 boot();

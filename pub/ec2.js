@@ -43,9 +43,9 @@ export function chip(ix, kind, id, missingNote = 'not found') {
     `${icon} ${n.text}`, self ? ' (this server)' : '');
 }
 
-function stateBadge(state) {
+export function stateBadge(state) {
   const cls = { running: 'good', 'in-use': 'good', available: 'good', completed: 'good', attached: 'good',
-    stopped: 'off', stopping: 'busy', pending: 'busy', 'shutting-down': 'busy', error: 'high', failed: 'high', deregistered: 'off' }[state] || 'info';
+    stopped: 'off', stopping: 'busy', pending: 'busy', active: 'good', retired: 'off', 'payment-pending': 'busy', 'payment-failed': 'high', 'backing-up': 'busy', modifying: 'busy', rebooting: 'busy', starting: 'busy', 'storage-optimization': 'busy', upgrading: 'busy', creating: 'busy', deleting: 'busy', 'shutting-down': 'busy', error: 'high', failed: 'high', deregistered: 'off' }[state] || 'info';
   return D.h('span', { class: `badge state ${cls}` }, state || '—');
 }
 
@@ -216,10 +216,10 @@ function opName(kind) {
 
 // ---------------------------------------------------------------- trees
 
-const N = (label, kids = []) => ({ label: [label].flat(), kids: kids.filter(Boolean) });
+export const N = (label, kids = []) => ({ label: [label].flat(), kids: kids.filter(Boolean) });
 
 /** Draws nested nodes as an indented text tree, every item a link. */
-function tree(root) {
+export function tree(root) {
   const { h } = D;
   const lines = [];
   const walk = (node, prefix, last, isRoot) => {

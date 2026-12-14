@@ -2,8 +2,9 @@
 
 Disclaimer: 100% Claude
 
-A clearer front end for AWS security groups and EC2 in Virginia (us-east-1),
-Ohio (us-east-2) and Oregon (us-west-2).
+A clearer front end for AWS security groups, EC2 and RDS in Virginia (us-east-1),
+Ohio (us-east-2) and Oregon (us-west-2). The EC2 / RDS switch next to the title
+changes which tabs show; Security groups, Warnings and Change log are shared.
 
 ## EC2 pages
 Instances, AMIs, Volumes, Snapshots, Security groups, Elastic IPs, Key pairs and
@@ -29,6 +30,45 @@ its volume, instance, AMI and the volumes made from it; and so on.
   (with rough monthly cost), snapshots whose volume is gone and that no AMI uses,
   unused AMIs and key pairs, unencrypted volumes, instances without a Name.
 
+## Reserved instances (EC2 and RDS)
+Each service has a Reserved tab: every reservation with its term (and days
+left), payment, upfront and effective monthly cost, and what it **covers right
+now**. Reservations are matched with what is running using AWS's size
+flexibility (regional Linux EC2 reservations and MySQL / MariaDB / PostgreSQL
+RDS ones cover any size in their family; Multi-AZ counts double), so the page
+shows idle reserved capacity and the instances and databases still billed on
+demand. AWS applies the discount hour by hour across the account, so it is an
+estimate of the current hour. Warnings adds reservations ending within 30 days
+(90 as tidy-up), idle ones and failed payments.
+
+## RDS pages
+- **Databases**: engine and version, class (and a class change waiting for the
+  maintenance window), storage, Multi-AZ, security groups, and whether a
+  reservation covers it. Each database page has the settings, a "How it
+  connects" tree (groups, parameter and option groups with their apply status,
+  subnet group, replicas, the reservation), who can connect, and:
+- **Monitoring**: CloudWatch graphs drawn in the page. Ranges 1 h to 90 days or
+  a custom from / to; drag across any graph to zoom in (double-click or "zoom
+  out" to go back); period (auto keeps a line under ~360 points and within what
+  CloudWatch keeps: 1-minute data for 15 days, 5-minute for 63, hourly after),
+  statistic (average, maximum, minimum, sum), the previous period overlaid as a
+  dashed line with the change in average, local time or UTC, grid or wide
+  layout, auto-refresh every minute, and a crosshair that follows the pointer
+  across every graph at once. Pick graphs from CPU, connections, memory,
+  storage (against the allocated size), IOPS (against provisioned), latency,
+  throughput, network, queue depth, swap, and when they apply CPU credits,
+  burst balance and replica lag. Every graph has a Table view and a CSV download.
+- **Parameter groups**: which databases use each one; per group, the values
+  changed from the engine defaults next to those defaults, or all parameters,
+  with a filter.
+- **Option groups**: options with their settings, ports and groups, and which
+  databases use them.
+- Warnings adds publicly accessible databases (high if their groups let the
+  whole internet reach the port), no automatic backups, parameter changes
+  waiting for a reboot, server certificates running out, unencrypted storage,
+  no deletion protection, and unused parameter / option groups.
+- RDS is read-only here: modify, reboot, snapshot and delete are "Open in AWS".
+
 **[Try the demo](https://hanklloydright.github.io/Better-AWS-SG-Admin/)**: the real
 page with made-up data. Edits work, but stay in your browser.
 
@@ -53,12 +93,15 @@ refuses a commit whose author email is in that list.
 - `pub/` — web root of https://sg.example.com (vhost `/etc/httpd/conf.d/sg.example.com.conf`).
   `index.html`, `app.js` (views), `ec2.js` (EC2 lists, detail pages, trees,
   dialogs), `auth.js` (passkey prompts), `model.js` (labels, warnings; no DOM),
-  `ec2model.js` (EC2 links, suggested names, warnings, console links; no DOM), `cidr.js`,
+  `ec2model.js` (EC2 links, suggested names, warnings, console links; no DOM),
+  `rds.js` (RDS pages, reservations), `rdsmodel.js` (RDS links, reservation coverage and
+  cost, warnings, graph catalogue; no DOM), `charts.js` (the monitoring graphs), `cidr.js`,
   `app.css`, `api.php` (routes to the code below). `.htaccess` = client-IP allowlist.
 - `sg-admin/lib/` — PHP: `config.php` (regions, address labels, Cloudflare ranges,
   sensitive ports, `self_instance_id`), `Inventory.php` (reads AWS), `RuleChanges.php`
   (validates and applies rule edits), `Ec2Changes.php` (Name/Description tags, blank
-  descriptions, start/stop/reboot), `ChangeLog.php`, `Auth.php` (passkeys and sign-in sessions).
+  descriptions, start/stop/reboot), `Rds.php` (parameters of a group, CloudWatch
+  graph data; read-only), `ChangeLog.php`, `Auth.php` (passkeys and sign-in sessions).
 - `sg-admin/bin/passkey.php` — add, list and revoke passkeys; end sessions.
 - `sg-admin/bin/expire.php` — removes rules whose `sg-admin:expires` tag has passed.
   Run every 5 min by `sg-admin-expire.timer` (systemd).
@@ -73,7 +116,8 @@ refuses a commit whose author email is in that list.
 - `.aws/` — AWS keys. `bin/aws` — the AWS CLI using those keys.
 - `iam-policy.json` — the permissions the tool needs. Tags are limited to the keys
   `Name` and `Description`; instances can be started, stopped and rebooted, never
-  terminated; nothing can be deleted. Put your server's public IP in
+  terminated; nothing can be deleted. RDS, reservations and CloudWatch are read-only
+  (`Describe*` and `cloudwatch:GetMetricData`). Put your server's public IP in
   `OnlyFromTheServer` (or keep a filled-in copy as `iam-policy.local.json`, which is ignored).
 
 ## Demo
