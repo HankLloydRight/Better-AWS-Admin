@@ -69,7 +69,7 @@ estimate of the current hour. Warnings adds reservations ending within 30 days
   no deletion protection, and unused parameter / option groups.
 - RDS is read-only here: modify, reboot, snapshot and delete are "Open in AWS".
 
-**[Try the demo](https://hanklloydright.github.io/Better-AWS-SG-Admin/)**: the real
+**[Try the demo](https://hanklloydright.github.io/Better-AWS-Admin/)**: the real
 page with made-up data. Edits work, but stay in your browser.
 
 ## Setup on a new server

@@ -883,7 +883,7 @@ function demoBanner() {
       type: 'button', class: 'btn small',
       onclick: () => { if (confirm('Put the demo back to its starting data?')) { DEMO.reset(); location.reload(); } },
     }, 'Reset demo'), ' ',
-    h('a', { href: 'https://github.com/HankLloydRight/Better-AWS-SG-Admin' }, 'Source on GitHub')));
+    h('a', { href: 'https://github.com/HankLloydRight/Better-AWS-Admin' }, 'Source on GitHub')));
 }
 
 async function boot() {
