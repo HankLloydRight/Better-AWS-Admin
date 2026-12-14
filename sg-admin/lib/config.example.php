@@ -5,6 +5,7 @@ return [
     'regions' => [
         'us-east-1' => 'Virginia',
         'us-east-2' => 'Ohio',
+        'us-west-1' => 'California',
         'us-west-2' => 'Oregon',
     ],
 

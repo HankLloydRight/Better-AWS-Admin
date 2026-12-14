@@ -3,7 +3,7 @@
 Disclaimer: 100% Claude
 
 A clearer front end for AWS security groups, EC2 and RDS in Virginia (us-east-1),
-Ohio (us-east-2) and Oregon (us-west-2). The EC2 / RDS switch next to the title
+Ohio (us-east-2), California (us-west-1) and Oregon (us-west-2). The EC2 / RDS switch next to the title
 changes which tabs show; Security groups, Warnings and Change log are shared.
 
 ## EC2 pages

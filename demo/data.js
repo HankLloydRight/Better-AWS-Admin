@@ -6,7 +6,7 @@ export const ACCOUNT = '111122223333';
 export const YOU = '198.51.100.23'; // the visitor, as far as the demo is concerned
 export const SERVER_PRIVATE_IP = '10.40.1.15'; // the instance that "runs this tool"
 
-export const REGIONS = { 'us-east-1': 'Virginia', 'us-east-2': 'Ohio', 'us-west-2': 'Oregon' };
+export const REGIONS = { 'us-east-1': 'Virginia', 'us-east-2': 'Ohio', 'us-west-1': 'California', 'us-west-2': 'Oregon' };
 
 export const LABELS = {
   '203.0.113.10/32': 'Office',
@@ -383,6 +383,24 @@ const SPEC = {
       groups: ['staging-db'], privateIp: '10.30.5.20', public: true, env: 'staging', backups: 1, deletionProtection: false, caDays: 40, days: 200 }],
     paramGroups: [{ name: 'default.mysql8.0', family: 'mysql8.0' }],
     optionGroups: [{ name: 'default:mysql-8-0', engine: 'mysql', major: '8.0' }],
+  },
+  'us-west-1': {
+    vpcs: [{ name: 'dr', cidrs: ['10.50.0.0/16'] }],
+    groups: [
+      { name: 'dr-web', tag: 'DR web (standby)', vpc: 'dr', description: 'Standby site; Cloudflare only',
+        in: [...CLOUDFLARE.slice(0, 4).map((c) => ['tcp', 443, c, 'Cloudflare'])] },
+      { name: 'dr-db', tag: 'DR database (standby)', vpc: 'dr', description: 'MySQL for the standby site',
+        in: [['tcp', 3306, '@dr-web', '']], out: [] },
+      { name: 'dr-ssh', tag: 'DR admin access', vpc: 'dr', description: '',
+        in: [['tcp', 22, '203.0.113.10/32', 'Office']] },
+    ],
+    keys: [{ name: 'dr' }],
+    instances: [
+      { name: 'dr-web-1', vpc: 'dr', groups: ['dr-web', 'dr-ssh'], privateIp: '10.50.1.10', type: 't3.small', ami: 'ubuntu', key: 'dr', state: 'stopped', days: 150 },
+    ],
+    snaps: [
+      { id: 'dr-copy', size: 30, days: 1, description: `Copied ${snapId('us-east-1:w1-root-b')} from us-east-1` },
+    ],
   },
   'us-west-2': {
     vpcs: [{ name: 'tools', cidrs: ['10.40.0.0/16'] }],
