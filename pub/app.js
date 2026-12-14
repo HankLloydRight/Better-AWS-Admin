@@ -886,8 +886,40 @@ function demoBanner() {
     h('a', { href: 'https://github.com/HankLloydRight/Better-AWS-Admin' }, 'Source on GitHub')));
 }
 
+// Demo only: links to the AWS console look disabled and, on hover, focus or
+// click, show a small "Currently in Demo Mode" note instead of opening AWS.
+function demoConsoleLinks() {
+  const SEL = 'a[href*=".console.aws.amazon.com"]';
+  const pop = h('div', { class: 'demo-pop', role: 'tooltip' }, 'Currently in Demo Mode');
+  pop.hidden = true;
+  document.body.append(pop);
+  let timer = 0;
+  const show = (a) => {
+    clearTimeout(timer);
+    a.setAttribute('aria-disabled', 'true');
+    pop.hidden = false;
+    const r = a.getBoundingClientRect(), w = pop.offsetWidth, ht = pop.offsetHeight;
+    const above = r.top - ht - 8 >= 0;
+    pop.classList.toggle('below', !above);
+    pop.style.top = `${Math.round(above ? r.top - ht - 8 : r.bottom + 8)}px`;
+    pop.style.left = `${Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8))}px`;
+  };
+  const hide = () => { pop.hidden = true; };
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest?.(SEL);
+    if (!a) return;
+    e.preventDefault(); e.stopPropagation();
+    show(a); timer = setTimeout(hide, 1800);
+  }, true);
+  for (const [on, off] of [['mouseover', 'mouseout'], ['focusin', 'focusout']]) {
+    document.addEventListener(on, (e) => { const a = e.target.closest?.(SEL); if (a) show(a); });
+    document.addEventListener(off, (e) => { if (e.target.closest?.(SEL)) { clearTimeout(timer); hide(); } });
+  }
+  addEventListener('scroll', hide, true);
+}
+
 async function boot() {
-  if (DEMO) demoBanner();
+  if (DEMO) { demoBanner(); demoConsoleLinks(); }
   const m = location.hash.match(/^#\/enroll\/([A-Za-z0-9_-]{20,})$/);
   if (m) return enrollScreen(m[1]);
   let st;
