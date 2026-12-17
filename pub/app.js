@@ -15,6 +15,7 @@ import {
   rdsWarningRows, sizeMeters,
 } from './rds.js';
 import { initCharts } from './charts.js';
+import { initCost } from './cost.js';
 
 // The public demo (tools/build-demo.sh) marks its page with data-demo and
 // answers every request in the browser with made-up data instead of api.php.
@@ -967,4 +968,5 @@ async function start() {
 initEc2({ h, api, S, render, regionName, shownRegions, regionErrors, toast, loadRegion, $, groupName, inboundSection, worldPorts });
 initRds({ h, api, S, render, regionName, shownRegions, regionErrors, groupName, inboundSection });
 initCharts({ h, api });
+initCost({ h, api, S, render });
 boot();

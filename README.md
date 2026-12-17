@@ -41,6 +41,17 @@ demand. AWS applies the discount hour by hour across the account, so it is an
 estimate of the current hour. Warnings adds reservations ending within 30 days
 (90 as tidy-up), idle ones and failed payments.
 
+## Cost (instance and database pages)
+A box under the header buttons shows what the instance or database costs by
+the month and year: **now** (on demand, at the covering reservation's effective
+rate, or a mix of both; nothing for compute while stopped), on demand, and 1- and
+3-year standard reserved (No Upfront where offered, else Partial; upfront spread
+over the term). Below it, **Cost by size** charts every size of the same family
+(on demand and 1-year reserved, by the month; a Table view adds the year and
+3-year figures), with this size marked. Prices are AWS list prices from the
+Price List API for the platform (EC2) or engine, licence and Multi-AZ (RDS),
+compute only, cached for a week in `sg-admin/data/prices/`.
+
 ## RDS pages
 - **Databases**: engine and version, class (and a class change waiting for the
   maintenance window), storage, Multi-AZ, security groups, and whether a
@@ -94,14 +105,14 @@ refuses a commit whose author email is in that list.
   `index.html`, `app.js` (views), `ec2.js` (EC2 lists, detail pages, trees,
   dialogs), `auth.js` (passkey prompts), `model.js` (labels, warnings; no DOM),
   `ec2model.js` (EC2 links, suggested names, warnings, console links; no DOM),
-  `rds.js` (RDS pages, reservations), `rdsmodel.js` (RDS links, reservation coverage and
+  `rds.js` (RDS pages, reservations), `cost.js` (cost box and cost-by-size chart), `rdsmodel.js` (RDS links, reservation coverage and
   cost, warnings, graph catalogue; no DOM), `charts.js` (the monitoring graphs), `cidr.js`,
   `app.css`, `api.php` (routes to the code below). `.htaccess` = client-IP allowlist.
 - `sg-admin/lib/` — PHP: `config.php` (regions, address labels, Cloudflare ranges,
   sensitive ports, `self_instance_id`), `Inventory.php` (reads AWS), `RuleChanges.php`
   (validates and applies rule edits), `Ec2Changes.php` (Name/Description tags, blank
   descriptions, start/stop/reboot), `Rds.php` (parameters of a group, CloudWatch
-  graph data; read-only), `ChangeLog.php`, `Auth.php` (passkeys and sign-in sessions).
+  graph data; read-only), `Pricing.php` (list prices of an instance family), `ChangeLog.php`, `Auth.php` (passkeys and sign-in sessions).
 - `sg-admin/bin/passkey.php` — add, list and revoke passkeys; end sessions.
 - `sg-admin/bin/expire.php` — removes rules whose `sg-admin:expires` tag has passed.
   Run every 5 min by `sg-admin-expire.timer` (systemd).
@@ -116,8 +127,8 @@ refuses a commit whose author email is in that list.
 - `.aws/` — AWS keys. `bin/aws` — the AWS CLI using those keys.
 - `iam-policy.json` — the permissions the tool needs. Tags are limited to the keys
   `Name` and `Description`; instances can be started, stopped and rebooted, never
-  terminated; nothing can be deleted. RDS, reservations and CloudWatch are read-only
-  (`Describe*` and `cloudwatch:GetMetricData`). Put your server's public IP in
+  terminated; nothing can be deleted. RDS, reservations, CloudWatch and prices are read-only
+  (`Describe*`, `cloudwatch:GetMetricData` and `pricing:GetProducts`). Put your server's public IP in
   `OnlyFromTheServer` (or keep a filled-in copy as `iam-policy.local.json`, which is ignored).
 
 ## Demo

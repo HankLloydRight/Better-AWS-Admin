@@ -52,7 +52,7 @@ export async function request(action, query = {}, body) {
     return { status: 200, data: structuredClone(handle(route, query, body)) };
   } catch (e) {
     if (e instanceof UserError) return { status: e.status, data: { error: e.message, ...e.extra } };
-    if (e.result) return { status: 502, data: e.result };
+    if (e.result) return { status: 500, data: e.result };
     console.error(e);
     return { status: 500, data: { error: `Demo error: ${e.message}` } };
   }
@@ -80,6 +80,8 @@ export function handle(route, query, body) {
       return rdsParams(query);
     case 'GET rds-metrics':
       return rdsMetrics(query);
+    case 'GET prices':
+      return demoPrices(query);
     case 'GET log':
       return { entries: [...s.log].reverse().sort((a, b) => b.time.localeCompare(a.time)) }; // ties: newest first
     case 'POST apply': {
@@ -519,4 +521,51 @@ function rdsMetrics(q) {
     }
   }
   return { id, period, stat, start, end, series, messages: [] };
+}
+
+// ---------------------------------------------------------------- prices
+
+// Made-up list prices in the shape of api.php?a=prices: a price per size unit
+// (small = 1, large = 4, ...) by family, with the usual reserved discounts.
+const UNIT_PRICE = { t3: 0.0208, t4g: 0.0168, m6i: 0.024, m7i: 0.0252, c6i: 0.0213, r6i: 0.0315, 'db.t3': 0.034, 'db.t4g': 0.032, 'db.r6g': 0.0563, 'db.m6g': 0.038 };
+const FAMILY_SIZES = {
+  t3: ['nano', 'micro', 'small', 'medium', 'large', 'xlarge', '2xlarge'],
+  t4g: ['nano', 'micro', 'small', 'medium', 'large', 'xlarge', '2xlarge'],
+  'db.t3': ['micro', 'small', 'medium', 'large', 'xlarge', '2xlarge'],
+  'db.t4g': ['micro', 'small', 'medium', 'large', 'xlarge', '2xlarge'],
+};
+const BIG_SIZES = ['large', 'xlarge', '2xlarge', '4xlarge', '8xlarge', '12xlarge', '16xlarge', '24xlarge', '32xlarge'];
+const UNITS = { nano: 0.25, micro: 0.5, small: 1, medium: 2, large: 4, xlarge: 8 };
+
+function demoPrices(q) {
+  checkRegion(q.region);
+  const family = String(q.family || '');
+  const service = q.service === 'rds' ? 'rds' : 'ec2';
+  const base = UNIT_PRICE[family] ?? (service === 'rds' ? 0.045 : 0.025);
+  const regionFactor = q.region === 'us-west-1' ? 1.17 : 1;
+  const multi = service === 'rds' && q.multiAz === '1' ? 2 : 1;
+  const round = (v) => Math.round(v * 10000) / 10000;
+  const sizes = (FAMILY_SIZES[family] || BIG_SIZES).map((size) => {
+    const units = UNITS[size] ?? Number(size.replace('xlarge', '')) * 8;
+    const od = round(base * units * regionFactor * multi);
+    const yr = (years, payment, share) => {
+      const total = od * 8760 * years * share;
+      const upfront = payment === 'All Upfront' ? total : payment === 'Partial Upfront' ? total / 2 : 0;
+      return { years, payment, upfront: Math.round(upfront), hourly: round((total - upfront) / (8760 * years)) };
+    };
+    // vCPUs and memory in the usual shape: 2 vCPUs per large, memory per vCPU by family letter.
+    const burst = /^(db\.)?t\d/.test(family);
+    const vcpu = burst ? Math.max(2, units / 2) : Math.max(1, units / 2);
+    const perCpu = { c: 2, m: 4, r: 8, x: 16 }[family.replace(/^db\./, '')[0]] ?? 4;
+    const memory = burst ? units * 2 : vcpu * perCpu;
+    return {
+      type: `${family}.${size}`, onDemand: od, vcpu, memory, units, ecu: null,
+      reserved: [yr(1, 'All Upfront', 0.6), yr(1, 'No Upfront', 0.64), yr(1, 'Partial Upfront', 0.61),
+        yr(3, 'All Upfront', 0.4), ...(service === 'ec2' ? [yr(3, 'No Upfront', 0.45)] : []), yr(3, 'Partial Upfront', 0.42)],
+    };
+  });
+  const what = service === 'rds'
+    ? `${{ postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB' }[q.engine] || q.engine}${multi === 2 ? ' Multi-AZ' : ' Single-AZ'}`
+    : q.os || 'Linux/UNIX';
+  return { service, region: q.region, family, what, currency: 'USD', fetched: now(), sizes };
 }

@@ -42,6 +42,12 @@
       }
     },
     {
+      "Sid": "ReadPrices",
+      "Effect": "Allow",
+      "Action": "pricing:GetProducts",
+      "Resource": "*"
+    },
+    {
       "Sid": "EditRules",
       "Effect": "Allow",
       "Action": [

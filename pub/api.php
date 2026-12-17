@@ -97,25 +97,28 @@ try {
 
         case 'POST apply':
             $res = RuleChanges::apply($body, who($session));
-            reply($res, $res['ok'] ? 200 : 502);
+            reply($res, $res['ok'] ? 200 : 500);
 
         case 'POST ec2-tag':
             $res = Ec2Changes::tag($body, who($session));
-            reply($res, $res['ok'] ? 200 : 502);
+            reply($res, $res['ok'] ? 200 : 500);
 
         case 'POST ec2-describe':
             $res = Ec2Changes::describe($body, who($session));
-            reply($res, $res['ok'] ? 200 : 502);
+            reply($res, $res['ok'] ? 200 : 500);
 
         case 'POST ec2-power':
             $res = Ec2Changes::power($body, who($session), [$_SERVER['SERVER_ADDR'] ?? null, $cfg['server_public_ip'] ?? null]);
-            reply($res, $res['ok'] ? 200 : 502);
+            reply($res, $res['ok'] ? 200 : 500);
 
         case 'GET rds-params':
             reply(Rds::params((string)($_GET['region'] ?? ''), (string)($_GET['group'] ?? ''), ($_GET['defaults'] ?? '') === '1'));
 
         case 'GET rds-metrics':
             reply(Rds::metrics((string)($_GET['region'] ?? ''), $_GET));
+
+        case 'GET prices':
+            reply(Pricing::family((string)($_GET['region'] ?? ''), $_GET));
 
         case 'GET log':
             reply(['entries' => ChangeLog::recent()]);
@@ -126,6 +129,8 @@ try {
 } catch (UserError $e) {
     reply(['error' => $e->getMessage()] + $e->extra, $e->status);
 } catch (Throwable $e) {
+    // 500, not 502: Cloudflare replaces a 502 from the origin with its own
+    // page, and the page would lose the error message.
     error_log('sg-admin: ' . $e);
-    reply(['error' => aws_message($e)], 502);
+    reply(['error' => aws_message($e)], 500);
 }

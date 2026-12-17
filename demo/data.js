@@ -336,7 +336,7 @@ const SPEC = {
             { name: 'SERVER_AUDIT_EXCL_USERS', value: 'rdsadmin', default: '', description: 'Users not logged' }] }] },
     ],
     reserved: [
-      { type: 'm6i.large', count: 2, days: 160, years: 1, offering: 'Partial Upfront', upfront: 840, hourly: 0.048, tag: 'web servers' },
+      { type: 'm6i.large', count: 2, days: 160, years: 1, offering: 'Partial Upfront', upfront: 290, hourly: 0.033, tag: 'web servers' },
       { type: 'c6i.xlarge', count: 1, days: 300, years: 1, offering: 'No Upfront', hourly: 0.107 },
       { type: 't3.micro', count: 1, days: 420, years: 1, offering: 'All Upfront', upfront: 54 },
     ],

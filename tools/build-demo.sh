@@ -10,7 +10,7 @@ rm -rf "$out"
 mkdir -p "$out/demo"
 
 # Only the front end: never api.php, .htaccess or anything from sg-admin/.
-cp pub/app.js pub/auth.js pub/model.js pub/ec2model.js pub/ec2.js pub/rdsmodel.js pub/rds.js pub/charts.js pub/cidr.js pub/app.css pub/favicon.svg "$out/"
+cp pub/app.js pub/auth.js pub/model.js pub/ec2model.js pub/ec2.js pub/rdsmodel.js pub/rds.js pub/charts.js pub/cost.js pub/cidr.js pub/app.css pub/favicon.svg "$out/"
 cp demo/data.js demo/mock-api.js "$out/demo/"
 touch "$out/.nojekyll"
 

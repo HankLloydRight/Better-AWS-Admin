@@ -306,3 +306,52 @@ html[data-demo] a.demo-off { opacity: .5; cursor: not-allowed; }
 .site-foot a { color: var(--muted); }
 .site-foot a:hover { color: var(--ink); }
 html[data-demo] .site-foot { display: none; }
+
+/* Cost box (right of an instance or database header) and cost-by-size chart */
+.head > div:first-child { min-width: 0; flex: 1; }
+.head-side { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; flex: 0 0 auto; }
+.cost-box { width: 390px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.cost-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cost-table th, .cost-table td { padding: 4px 0; text-align: left; vertical-align: top; font-weight: normal; }
+.cost-table thead th { font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.cost-table thead th:first-child { color: var(--ink); font-weight: 600; }
+.cost-table .num { text-align: right; padding-left: 10px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.cost-table thead .num { color: var(--muted); }
+.cost-table tr.now td { font-weight: 600; }
+.cost-table tr.now th, .cost-table tr.now td { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.cost-table tbody tr:nth-child(2) th, .cost-table tbody tr:nth-child(2) td { padding-top: 6px; }
+.cost-table .muted.small { font-size: 11.5px; }
+.cost-foot { margin: 8px 0 0; }
+.cost-box .alert { margin: 8px 0 0; }
+.cost-chart { margin-top: 8px; }
+.cost-legend { display: flex; align-items: center; gap: 14px; color: var(--muted); }
+.cost-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.cost-legend .sw.od, .cost-svg .od { fill: var(--series-1); background: var(--series-1); }
+.cost-legend .sw.r1, .cost-svg .r1 { fill: var(--series-2); background: var(--series-2); }
+.cost-plot { max-width: 680px; }
+.cost-svg { display: block; width: 100%; height: auto; font-size: 12px; }
+.cost-svg .grid { stroke: var(--gridline); stroke-width: 1; }
+.cost-svg .axis { stroke: var(--axisline); stroke-width: 1; }
+.cost-svg .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cost-svg .lbl { fill: var(--ink); font-family: var(--mono); font-size: 12px; }
+.cost-svg .val { fill: var(--ink); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cost-svg .hit { fill: transparent; }
+.cost-svg .cost-row:hover .hit { fill: var(--hover); }
+.cost-svg .cost-row.current .hit { fill: var(--hover); }
+.cost-svg .cost-row.current .lbl { font-weight: 700; }
+.cost-list tr.current td { font-weight: 600; }
+.cost-list .num { color: var(--ink); }
+@media (max-width: 760px) {
+  .head { flex-wrap: wrap; }
+  .head-side { align-items: stretch; width: 100%; }
+  .cost-box { width: auto; }
+}
+.cost-list th.grp { text-align: center; border-bottom: 1px solid var(--line); }
+/* table.list th is left-aligned; numbers and their headers line up on the right */
+table.list.cost-list th.num { text-align: right; color: var(--muted); }
+table.list.cost-list th.grp { text-align: center; }
+table.list.cost-list thead th { vertical-align: bottom; white-space: nowrap; }
+/* narrow screens hide a list's 4th column; with a two-row header that would misalign this one */
+table.list.cost-list th:nth-child(4), table.list.cost-list td:nth-child(4) { display: table-cell; }
+.cost-chart { overflow-x: auto; }
+.cost-legend .seg { margin-left: 4px; }

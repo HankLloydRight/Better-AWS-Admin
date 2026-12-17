@@ -16,7 +16,7 @@ def module(path, name):
     return 'const M_%s = (function () {\n%s\n%s\nreturn {%s};\n})();\n' % (name, '\n'.join(out), src, ', '.join(names))
 
 js = 'const store = {}; const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };\n'
-js += module('pub/cidr.js', 'cidr') + module('pub/model.js', 'model') + module('pub/ec2model.js', 'ec2model') + module('pub/rdsmodel.js', 'rdsmodel') + module('demo/data.js', 'data') + module('demo/mock-api.js', 'mock_api')
+js += module('pub/cidr.js', 'cidr') + module('pub/model.js', 'model') + module('pub/ec2model.js', 'ec2model') + module('pub/rdsmodel.js', 'rdsmodel') + module('pub/cost.js', 'cost') + module('demo/data.js', 'data') + module('demo/mock-api.js', 'mock_api')
 js += r'''
 const { handle, parseRule, cidrText, describe, reset } = M_mock_api;
 const { indexRegion } = M_model;
@@ -177,6 +177,50 @@ st.regions['us-east-1'].rules.find((r) => r.expires).expires = '2000-01-01T00:00
 localStorage.setItem('sg-demo-v3', JSON.stringify(st));
 reset();
 ok('reset forgets changes', !handle('GET inventory', { region: 'us-east-1' }).rules.some((r) => r.from === 2222));
+
+// Cost box and chart: prices from the demo, what things cost now
+{
+  const { priceQuery, pickReserved, effHourly, nowHourly, familyRows } = M_cost;
+  const r = 'us-east-1';
+  const x = indexRds(indexEc2(indexRegion(handle('GET inventory', { region: r }), ctx), ctx), ctx);
+  const web = x.raw.instances.find((i) => i.name === 'web-1');
+  const q = priceQuery(r, 'instance', web);
+  ok('cost: ec2 query', q.service === 'ec2' && q.family === 'm6i' && q.os === 'Linux/UNIX');
+  ok('cost: unknown platform priced as Linux', priceQuery(r, 'instance', { ...web, platform: 'Mystery OS' }).os === 'Linux/UNIX');
+  const p = handle('GET prices', q);
+  const large = p.sizes.find((s) => s.type === 'm6i.large');
+  ok('cost: demo prices have the size', large && large.onDemand > 0);
+  ok('cost: 1-yr pick prefers No Upfront', pickReserved(large, 1).payment === 'No Upfront');
+  ok('cost: 3-yr pick for RDS falls back to Partial', pickReserved({ reserved: [{ years: 3, payment: 'All Upfront', upfront: 1, hourly: 0 }, { years: 3, payment: 'Partial Upfront', upfront: 1, hourly: 0 }] }, 3).payment === 'Partial Upfront');
+  ok('cost: effective hourly spreads upfront', Math.abs(effHourly({ years: 1, upfront: 876, hourly: 0.1 }) - 0.2) < 1e-9);
+  const rows = familyRows(p);
+  ok('cost: rows cheapest first', rows.every((row, i) => !i || rows[i - 1].onDemand <= row.onDemand) && rows.length > 3);
+  ok('cost: rows are hourly', rows.find((row) => row.type === 'm6i.large').onDemand === large.onDemand);
+  const { tickMoney, PER } = M_cost;
+  ok('cost: tick labels', tickMoney(0) === '$0' && tickMoney(0.05) === '$0.05' && tickMoney(0.125) === '$0.125' && tickMoney(2) === '$2' && tickMoney(2.5) === '$2.5' && tickMoney(2500) === '$2,500');
+  const { specText } = M_cost;
+  ok('cost: view cycle', M_cost.VIEW_NEXT.hidden === 'table' && M_cost.VIEW_NEXT.table === 'chart' && M_cost.VIEW_NEXT.chart === 'hidden');
+  ok('cost: hourly money', M_cost.hourMoney(0.096) === '$0.0960' && M_cost.hourMoney(1.8016) === '$1.8016' && M_cost.hourMoney(1234.5) === '$1,234.5000' && M_cost.hourMoney(0) === '$0');
+  const lg = rows.find((row) => row.type === 'm6i.large');
+  ok('cost: vcpu and memory', lg.vcpu === 2 && lg.memory === 8 && specText(lg) === '2 vCPU · 8 GiB · 4 units' && lg.units === 4 && specText({ vcpu: null, memory: 0.5 }) === '0.5 GiB');
+  ok('cost: units', PER.hour.hours === 1 && PER.month.hours === 730 && PER.year.hours === 8760);
+  // web-1 and web-2 are covered by the 2 x m6i.large reservation: billed at its rate.
+  const n = nowHourly(x, 'instance', web, large.onDemand);
+  const ri = x.raw.reservedInstances.find((i) => i.type === 'm6i.large');
+  ok('cost: covered instance at the reservation rate', n.billed && n.share > 0.999 && Math.abs(n.hourly - riCost(ri).effectiveHourly / ri.count) < 1e-9);
+  const stopped = x.raw.instances.find((i) => i.state === 'stopped');
+  ok('cost: stopped instance costs nothing now', nowHourly(x, 'instance', stopped, 1).hourly === 0 && !nowHourly(x, 'instance', stopped, 1).billed);
+  const bare = x.raw.instances.find((i) => i.state === 'running' && !coveredShare(x, 'instance', i.id));
+  if (bare) {
+    ok('cost: uncovered instance on demand', nowHourly(x, 'instance', bare, 0.5).hourly === 0.5);
+    ok('cost: unknown on-demand price gives null', nowHourly(x, 'instance', bare, undefined).hourly === null);
+  }
+  const db = x.raw.dbs.find((d) => d.id === 'prod-postgres') || x.raw.dbs[0];
+  const dq = priceQuery(r, 'db', db);
+  ok('cost: rds query', dq.service === 'rds' && dq.family.startsWith('db.') && dq.multiAz === (db.multiAz ? '1' : '0'));
+  const dp = handle('GET prices', dq);
+  ok('cost: rds prices', dp.sizes.some((s) => s.type === db.class));
+}
 
 JSON.stringify(fails);
 '''

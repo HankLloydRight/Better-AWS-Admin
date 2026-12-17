@@ -8,6 +8,7 @@ import {
 } from './rdsmodel.js';
 import { chip, stateBadge, tree, N } from './ec2.js';
 import { monitorPanel } from './charts.js';
+import { costBox, costChart } from './cost.js';
 
 let D; // h, api, S, render, regionName, shownRegions, regionErrors, groupName, inboundSection
 
@@ -197,9 +198,12 @@ export function viewDb(region, id) {
       h('div', null,
         h('h1', null, '🛢 ', d.id, stateBadge(d.status)),
         h('div', { class: 'id' }, dbName(d) ? `${dbName(d)} · ` : '', `${d.engine} ${d.version} · ${d.class}${d.multiAz ? ' · Multi-AZ' : ''}`)),
-      h('div', { class: 'head-actions' },
-        h('a', { class: 'btn', href: rdsConsoleUrl(region, 'db', d.id), target: '_blank', rel: 'noopener noreferrer', title: 'Opens the AWS console in a new tab' }, 'Open in AWS ↗'))),
+      h('div', { class: 'head-side' },
+        h('div', { class: 'head-actions' },
+          h('a', { class: 'btn', href: rdsConsoleUrl(region, 'db', d.id), target: '_blank', rel: 'noopener noreferrer', title: 'Opens the AWS console in a new tab' }, 'Open in AWS ↗')),
+        costBox(region, 'db', d))),
     ws.map((w) => h('div', { class: `alert soft ${w.level}` }, w.text)),
+    costChart(region, 'db', d),
     monitorPanel(region, d),
     h('section', null, h('h2', null, 'How it connects'), tree(dbTree(ix, d))),
     h('section', null, h('h2', null, 'Settings'), h('dl', { class: 'kv' }, dbFacts(ix, d).filter(([, v]) => v).map(([k, v]) => [h('dt', null, k), h('dd', null, v)]))),

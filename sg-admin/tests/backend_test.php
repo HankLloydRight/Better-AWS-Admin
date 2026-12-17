@@ -76,6 +76,33 @@ $handler = function (CommandInterface $cmd) use (&$calls, &$rules, &$failAuthori
             ['Id' => 'm0', 'Timestamps' => [new Aws\Api\DateTimeResult('@' . (time() - 600)), new Aws\Api\DateTimeResult('@' . (time() - 1200))], 'Values' => [12.5, 10.0]],
             ['Id' => 'm1', 'Timestamps' => [], 'Values' => []],
         ]],
+        'GetProducts' => (function () use ($cmd) {
+            $f = array_column($cmd['Filters'], 'Value', 'Field');
+            $types = ['m6i.large' => 0.096, 'm6i.xlarge' => 0.192, 'xm6i.large' => 0.14];
+            $page = isset($cmd['NextToken']) ? 1 : 0;
+            $list = [];
+            foreach ($types as $type => $od) {
+                if (str_contains($type, $f['instanceType']) && ($type === 'm6i.xlarge') === ($page === 1)) {
+                    $list[] = json_encode(['product' => ['attributes' => ['instanceType' => $type, 'vcpu' => $type === 'm6i.large' ? '2' : '4', 'memory' => $type === 'm6i.large' ? '8 GiB' : '1,024 GiB', 'normalizationSizeFactor' => $type === 'm6i.large' ? '4' : '8', 'ecu' => $type === 'm6i.large' ? 'NA' : '19']], 'terms' => [
+                'OnDemand' => ['A.1' => ['priceDimensions' => ['A.1.2' => ['unit' => 'Hrs', 'pricePerUnit' => ['USD' => (string)$od]]]]],
+                'Reserved' => [
+                    'B.1' => ['termAttributes' => ['LeaseContractLength' => '1yr', 'PurchaseOption' => 'No Upfront', 'OfferingClass' => 'standard'],
+                        'priceDimensions' => ['x' => ['unit' => 'Hrs', 'pricePerUnit' => ['USD' => (string)($od * 0.62)]]]],
+                    'B.2' => ['termAttributes' => ['LeaseContractLength' => '3yr', 'PurchaseOption' => 'All Upfront', 'OfferingClass' => 'standard'],
+                        'priceDimensions' => ['x' => ['unit' => 'Quantity', 'pricePerUnit' => ['USD' => '1000']], 'y' => ['unit' => 'Hrs', 'pricePerUnit' => ['USD' => '0.0000000000']]]],
+                    'B.3' => ['termAttributes' => ['LeaseContractLength' => '1yr', 'PurchaseOption' => 'No Upfront', 'OfferingClass' => 'convertible'],
+                        'priceDimensions' => ['x' => ['unit' => 'Hrs', 'pricePerUnit' => ['USD' => '0.08']]]],
+                ],
+            ]]);
+                }
+            }
+            if ($page === 0 && $list) {
+                // RDS-style idle-reservation product: same size and price, no reserved terms.
+                array_unshift($list, json_encode(['product' => ['attributes' => ['instanceType' => 'm6i.large', 'usagetype' => 'USW2-UnusedBox:m6i.large']],
+                    'terms' => ['OnDemand' => ['A.1' => ['priceDimensions' => ['A.1.2' => ['unit' => 'Hrs', 'pricePerUnit' => ['USD' => '0.096']]]]]]]));
+            }
+            return ['PriceList' => $list] + ($page === 0 ? ['NextToken' => 'p2'] : []);
+        })(),
         default => [],
     };
     if ($r === null) {
@@ -230,5 +257,35 @@ $instState = 'stopped';
 check('start own server allowed', $p('start', 'stopped', ['10.0.0.5'])['state'] === 'pending');
 check('power logged', ChangeLog::recent()[0]['action'] === 'power' && ChangeLog::recent()[0]['steps'][0]['text'] === 'start (was stopped)');
 check('no destructive calls ever made', !array_intersect(array_column($calls, 0), ['TerminateInstances', 'DeleteVolume', 'DeleteSnapshot', 'DeregisterImage', 'ReleaseAddress']));
+
+// Prices (Price List API)
+@array_map('unlink', glob(sys_get_temp_dir() . '/prices/*.json') ?: []);
+$calls = [];
+$pr = Pricing::family('us-west-2', ['service' => 'ec2', 'family' => 'm6i', 'os' => 'Linux/UNIX']);
+$gp = array_values(array_filter($calls, fn($c) => $c[0] === 'GetProducts'));
+check('prices: one query per family, paged', count($gp) === 2 && $gp[0][1]['Filters'][0] === ['Type' => 'CONTAINS', 'Field' => 'instanceType', 'Value' => 'm6i.']);
+$f0 = array_column($gp[0][1]['Filters'], 'Value', 'Field');
+check('prices: ec2 filters', $f0['regionCode'] === 'us-west-2' && $f0['operatingSystem'] === 'Linux' && $f0['tenancy'] === 'Shared' && $f0['capacitystatus'] === 'Used' && $f0['preInstalledSw'] === 'NA');
+check('prices: this family only, both pages', array_column($pr['sizes'], 'type') === ['m6i.large', 'm6i.xlarge']);
+check('prices: on demand', abs($pr['sizes'][0]['onDemand'] - 0.096) < 1e-9);
+check('prices: units and ecu', $pr['sizes'][0]['units'] === 4.0 && $pr['sizes'][0]['ecu'] === null && $pr['sizes'][1]['ecu'] === 19.0);
+check('prices: vcpu and memory', $pr['sizes'][0]['vcpu'] === 2 && $pr['sizes'][0]['memory'] === 8.0 && $pr['sizes'][1]['memory'] === 1024.0);
+check('prices: standard reserved only, with upfront', count($pr['sizes'][0]['reserved']) === 2 && $pr['sizes'][0]['reserved'][1] === ['years' => 3, 'payment' => 'All Upfront', 'upfront' => 1000.0, 'hourly' => 0.0]);
+$calls = [];
+Pricing::family('us-west-2', ['service' => 'ec2', 'family' => 'm6i', 'os' => 'Linux/UNIX']);
+check('prices: cached', !array_filter($calls, fn($c) => $c[0] === 'GetProducts'));
+$calls = [];
+Pricing::family('us-west-2', ['service' => 'rds', 'family' => 'db.r6g', 'engine' => 'sqlserver-se', 'license' => 'license-included', 'multiAz' => '1']);
+$f1 = array_column(array_values(array_filter($calls, fn($c) => $c[0] === 'GetProducts'))[0][1]['Filters'], 'Value', 'Field');
+check('prices: rds filters', $f1['databaseEngine'] === 'SQL Server' && $f1['databaseEdition'] === 'Standard' && $f1['licenseModel'] === 'License included' && $f1['deploymentOption'] === 'Multi-AZ' && $f1['instanceType'] === 'db.r6g.');
+$calls = [];
+Pricing::family('us-west-2', ['service' => 'rds', 'family' => 'db.r6g', 'engine' => 'aurora-postgresql', 'multiAz' => '1']);
+$f2 = array_column(array_values(array_filter($calls, fn($c) => $c[0] === 'GetProducts'))[0][1]['Filters'], 'Value', 'Field');
+check('prices: aurora has no multi-az price', $f2['deploymentOption'] === 'Single-AZ' && !isset($f2['databaseEdition']));
+check('prices: bad family', str_contains((string)err(fn() => Pricing::family('us-west-2', ['service' => 'ec2', 'family' => 'm6i;x']))?->getMessage(), 'Bad instance family'));
+check('prices: rds family needs db.', str_contains((string)err(fn() => Pricing::family('us-west-2', ['service' => 'rds', 'family' => 'r6g', 'engine' => 'mysql']))?->getMessage(), 'Bad database'));
+check('prices: unknown engine', str_contains((string)err(fn() => Pricing::family('us-west-2', ['service' => 'rds', 'family' => 'db.r6g', 'engine' => 'nope']))?->getMessage(), 'No prices for engine'));
+check('prices: unknown region', (bool)err(fn() => Pricing::family('mars-1', ['service' => 'ec2', 'family' => 'm6i'])));
+@array_map('unlink', glob(sys_get_temp_dir() . '/prices/*.json') ?: []);
 
 exit($fails ? 1 : 0);

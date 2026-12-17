@@ -6,6 +6,7 @@ require __DIR__ . '/Inventory.php';
 require __DIR__ . '/RuleChanges.php';
 require __DIR__ . '/Ec2Changes.php';
 require __DIR__ . '/Rds.php';
+require __DIR__ . '/Pricing.php';
 require __DIR__ . '/ChangeLog.php';
 require __DIR__ . '/Auth.php';
 
@@ -60,6 +61,12 @@ final class App
     public static function cloudwatch(string $region): Aws\CloudWatch\CloudWatchClient
     {
         return self::sdk()->createCloudWatch(['region' => self::checkRegion($region)]);
+    }
+
+    /** The Price List API answers only in a few regions; prices for every region come from us-east-1. */
+    public static function pricing(): Aws\Pricing\PricingClient
+    {
+        return self::sdk()->createPricing(['region' => 'us-east-1']);
     }
 
     public static function sts(): Aws\Sts\StsClient

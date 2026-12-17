@@ -6,6 +6,7 @@ import {
   KINDS, getItem, itemsOf, displayName, nameTag, ownName, descriptionOf, ec2SearchText,
   consoleUrl, volumeCost, day,
 } from './ec2model.js';
+import { costBox, costChart } from './cost.js';
 
 let D; // helpers from app.js: h, api, S, render, regionName, shownRegions, regionErrors, toast, loadRegion, $, groupName, inboundSection, worldPorts
 
@@ -379,6 +380,10 @@ function facts(ix, kind, it) {
   }
 }
 
+function factList(ix, kind, it) {
+  return D.h('dl', { class: 'kv' }, facts(ix, kind, it).filter(([, v]) => v).map(([k, v]) => [D.h('dt', null, k), D.h('dd', null, v)]));
+}
+
 const CONSOLE_ONLY = {
   instance: 'Terminate, resize, change protection, connect',
   image: 'Deregister, copy, share, launch',
@@ -442,10 +447,11 @@ export function viewItem(kind, region, id) {
           n.suggested ? h('span', { class: 'sugg', title: n.why }, 'suggested') : null,
           kind === 'instance' && isSelf(ix, it) ? h('span', { class: 'tag self' }, 'runs this site') : null),
         h('div', { class: 'id' }, h('code', null, it.id), n.suggested ? ` · not named in AWS; suggested because it is ${n.why}` : ''),
-        descriptionLine(kind, it)),
-      actions(region, kind, it)),
+        descriptionLine(kind, it),
+        kind === 'instance' ? factList(ix, kind, it) : null),
+      kind === 'instance' ? h('div', { class: 'head-side' }, actions(region, kind, it), costBox(region, kind, it)) : actions(region, kind, it)),
     ws.map((w) => h('div', { class: `alert soft ${w.level}` }, w.text)),
-    h('dl', { class: 'kv' }, facts(ix, kind, it).filter(([, v]) => v).map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+    kind === 'instance' ? costChart(region, kind, it) : factList(ix, kind, it),
     h('section', null, h('h2', null, 'How it connects'), tree(treeFor(ix, kind, it))),
     res ? D.inboundSection(region, ix, res) : null,
     Object.keys(it.tags || {}).filter((k) => k !== 'Name' && k !== 'Description').length ? h('section', null, h('h2', null, 'Other tags'),
